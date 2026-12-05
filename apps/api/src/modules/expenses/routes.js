@@ -30,6 +30,7 @@ export async function expenseRoutes(fastify) {
         customAmounts: data.custom_amounts || {},
         percentages: data.percentages || {},
         weights: data.weights || {},
+        expenseDate: data.expense_date || null,
         idempotencyKey: request.headers['idempotency-key'] || data.idempotency_key
       });
 
@@ -39,24 +40,54 @@ export async function expenseRoutes(fastify) {
     }
   });
 
-  // Void/correct an expense
-  fastify.post('/api/expenses/:id/void', { preHandler: [authenticate, requireHouseholdMembership] }, async (request, reply) => {
+  // Edit an existing expense (payer or admin only)
+  fastify.patch('/api/expenses/:id', { preHandler: [authenticate, requireHouseholdMembership] }, async (request, reply) => {
+    const data = request.body || {};
+    try {
+      const expense = await repository.updateExpense({
+        expenseId: request.params.id,
+        householdId: request.householdId,
+        userId: request.user.id,
+        userRole: request.membership.role,
+        payerId: data.payer_id,
+        amountPaise: data.amount_paise,
+        description: data.description,
+        category: data.category,
+        splitType: data.split_type,
+        participants: data.participants,
+        customAmounts: data.custom_amounts || {},
+        percentages: data.percentages || {},
+        weights: data.weights || {}
+      });
+      return { success: true, expense };
+    } catch (err) {
+      const status = err.message.startsWith('Forbidden') ? 403 : err.message.includes('not found') ? 404 : 400;
+      return reply.code(status).send({ error: err.message });
+    }
+  });
+
+  // Delete / Void an expense (payer or admin only)
+  const handleVoid = async (request, reply) => {
     try {
       const expense = await repository.voidExpense({
         expenseId: request.params.id,
         householdId: request.householdId,
-        userId: request.user.id
+        userId: request.user.id,
+        userRole: request.membership.role
       });
       return { success: true, expense };
     } catch (err) {
-      return reply.code(404).send({ error: err.message });
+      const status = err.message.startsWith('Forbidden') ? 403 : 404;
+      return reply.code(status).send({ error: err.message });
     }
-  });
+  };
+
+  fastify.post('/api/expenses/:id/void', { preHandler: [authenticate, requireHouseholdMembership] }, handleVoid);
+  fastify.delete('/api/expenses/:id', { preHandler: [authenticate, requireHouseholdMembership] }, handleVoid);
 
   // Authoritative Balances & Settlement Suggestions
   fastify.get('/api/balances', { preHandler: [authenticate, requireHouseholdMembership] }, async (request) => {
-    const data = await repository.getBalances(request.householdId);
-    return data;
+    return repository.getBalances(request.householdId);
   });
 
   // Record a settlement repayment

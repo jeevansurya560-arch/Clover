@@ -1,10 +1,10 @@
 import EventEmitter from 'node:events';
+import path from 'node:path';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import sensible from '@fastify/sensible';
 import { config } from './config.js';
 import { initSocket } from './realtime/socket.js';
-import { checkDatabaseHealth, closeDatabase } from './database/db.js';
 import { startOutboxDispatcher } from './outbox/dispatcher.js';
 
 // Route Modules
@@ -18,6 +18,7 @@ import { billRoutes } from './modules/bills/routes.js';
 import { pollRoutes } from './modules/polls/routes.js';
 import { activityRoutes } from './modules/activity/routes.js';
 import { analyticsRoutes } from './modules/analytics/routes.js';
+import { notificationRoutes } from './modules/notifications/routes.js';
 
 export async function buildApp(options = {}) {
   const isWorker = options.isWorker || typeof WebSocketPair !== 'undefined' || process.env.CLOUDFLARE_WORKER === 'true';
@@ -56,6 +57,7 @@ export async function buildApp(options = {}) {
   app.register(pollRoutes);
   app.register(activityRoutes);
   app.register(analyticsRoutes);
+  app.register(notificationRoutes);
 
   await app.ready();
   return app;
@@ -82,6 +84,6 @@ export async function startServer() {
 }
 
 // Auto-start when executed directly
-if (process.argv[1] && process.argv[1].endsWith('server.js')) {
+if (process.argv[1] && path.basename(process.argv[1]) === 'server.js') {
   startServer();
 }

@@ -3,9 +3,9 @@ import { authenticate, requireHouseholdMembership } from '../../middleware/auth.
 import { validatePollInput } from '@roomsync/shared';
 
 export async function pollRoutes(fastify) {
-  // List polls
+  // List polls with user vote status and totalVotes
   fastify.get('/api/polls', { preHandler: [authenticate, requireHouseholdMembership] }, async (request) => {
-    const polls = await repository.getPolls(request.householdId);
+    const polls = await repository.getPolls(request.householdId, request.user.id);
     return { polls };
   });
 
@@ -27,7 +27,7 @@ export async function pollRoutes(fastify) {
     return reply.code(201).send(poll);
   });
 
-  // Cast vote
+  // Cast vote (prevents duplicate votes & expired polls)
   fastify.post('/api/polls/:id/vote', { preHandler: [authenticate, requireHouseholdMembership] }, async (request, reply) => {
     const { optionId } = request.body || {};
     if (!optionId) return reply.code(400).send({ error: 'optionId is required' });
@@ -36,11 +36,25 @@ export async function pollRoutes(fastify) {
       await repository.votePoll({
         pollId: request.params.id,
         optionId,
-        userId: request.user.id
+        userId: request.user.id,
+        householdId: request.householdId
       });
       return { success: true };
     } catch (err) {
-      return reply.code(400).send({ error: err.message });
+      return reply.code(err.statusCode || 400).send({ error: err.message });
+    }
+  });
+
+  // Close poll manually
+  fastify.post('/api/polls/:id/close', { preHandler: [authenticate, requireHouseholdMembership] }, async (request, reply) => {
+    try {
+      const poll = await repository.closePoll({
+        pollId: request.params.id,
+        householdId: request.householdId
+      });
+      return { success: true, poll };
+    } catch (err) {
+      return reply.code(404).send({ error: err.message });
     }
   });
 }

@@ -2,6 +2,7 @@ import { Worker, Queue } from 'bullmq';
 import IORedis from 'ioredis';
 import dotenv from 'dotenv';
 import { runDatabaseBackup } from '../../../scripts/backup-db.js';
+import { repository } from '../../api/src/database/repository.js';
 
 dotenv.config();
 
@@ -13,8 +14,7 @@ try {
     maxRetriesPerRequest: null,
     enableReadyCheck: false,
     retryStrategy(times) {
-      const delay = Math.min(times * 500, 5000);
-      return delay;
+      return Math.min(times * 500, 5000);
     }
   });
 
@@ -29,18 +29,13 @@ try {
 export const recurringQueue = redisConnection ? new Queue('roomsync-recurring', {
   connection: redisConnection,
   defaultJobOptions: {
-    // Retain at most 1,000 completed jobs or 24 hours to prevent memory exhaustion
     removeOnComplete: { age: 86400, count: 1000 },
-    // Retain failed jobs for 7 days (max 5,000) for operational inspection
     removeOnFail: { age: 7 * 86400, count: 5000 },
     attempts: 3,
     backoff: { type: 'exponential', delay: 1000 }
   }
 }) : null;
 
-/**
- * Queue Hygiene Routine: Actively sweeps and prunes expired job keys
- */
 export async function cleanQueueHistory() {
   if (!recurringQueue) return { cleanedCompleted: 0, cleanedFailed: 0 };
   try {
@@ -53,41 +48,45 @@ export async function cleanQueueHistory() {
   }
 }
 
-// Worker job processors
 export async function processJob(job) {
-  console.log(`[Worker Job] Processing ${job.name} (ID: ${job.id})`);
   switch (job.name) {
-    case 'reconcile-recurring-bills':
-      console.log('[Worker] Checking recurring bill occurrences...');
-      return { processed: true, count: 0 };
+    case 'reconcile-recurring-bills': {
+      const result = await repository.processRecurringAndDueBills();
+      return { processed: true, ...result };
+    }
 
     case 'rotate-recurring-chores':
-      console.log('[Worker] Checking and rotating recurring chores...');
-      return { processed: true, count: 0 };
+    case 'chore-reminders': {
+      const result = await repository.processDueChoreReminders();
+      return { processed: true, ...result };
+    }
 
-    case 'outbox-sweeper':
-      console.log('[Worker] Sweeping outbox queue...');
-      return { processed: true };
+    case 'outbox-sweeper': {
+      const pending = await repository.getPendingOutbox();
+      return { processed: true, pendingCount: pending.length };
+    }
 
-    case 'backup-database':
-      console.log('[Worker] Running automated database backup...');
-      try {
-        const backupRes = await runDatabaseBackup();
-        return { processed: true, backup: backupRes };
-      } catch (err) {
-        console.error('[Worker] Backup execution failed:', err.message);
-        throw err;
-      }
+    case 'backup-database': {
+      const backupRes = await runDatabaseBackup();
+      return { processed: true, backup: backupRes };
+    }
 
-    case 'queue-maintenance':
-      console.log('[Worker] Running queue memory hygiene sweep...');
+    case 'queue-maintenance': {
       const cleanRes = await cleanQueueHistory();
       return { processed: true, cleaned: cleanRes };
+    }
 
     default:
-      console.log(`[Worker] Unhandled job ${job.name}`);
       return { processed: false };
   }
+}
+
+export async function scheduleRecurringJobs() {
+  if (!recurringQueue) return [];
+  await recurringQueue.add('reconcile-recurring-bills', {}, { repeat: { every: 3600 * 1000 }, jobId: 'cron-bills' });
+  await recurringQueue.add('chore-reminders', {}, { repeat: { every: 3600 * 1000 }, jobId: 'cron-chores' });
+  await recurringQueue.add('queue-maintenance', {}, { repeat: { every: 6 * 3600 * 1000 }, jobId: 'cron-hygiene' });
+  return ['reconcile-recurring-bills', 'chore-reminders', 'queue-maintenance'];
 }
 
 let workerInstance = null;
@@ -106,7 +105,7 @@ if (redisConnection && process.env.NODE_ENV !== 'test') {
       console.error(`[Worker Job Failed] ${job?.name}: ${err.message}`);
     });
 
-    console.log('[Clover Worker] BullMQ queue worker started successfully with memory retention protection.');
+    scheduleRecurringJobs().catch(() => {});
   } catch (err) {
     console.warn('[Clover Worker] BullMQ worker standby mode:', err.message);
   }

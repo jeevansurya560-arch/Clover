@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "clover",
   "main": "./apps/api/src/cloudflare-worker.js",
-  "compatibility_date": "2024-11-01",
+  "compatibility_date": "2026-11-01",
   "compatibility_flags": [
     "nodejs_compat"
   ],
@@ -40,7 +40,10 @@
 
   // Observability & Logs
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
   },
 
   // Production Environment

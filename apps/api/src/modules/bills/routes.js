@@ -3,7 +3,7 @@ import { authenticate, requireHouseholdMembership } from '../../middleware/auth.
 import { validateBillInput } from '@roomsync/shared';
 
 export async function billRoutes(fastify) {
-  // List upcoming & paid bills
+  // List upcoming, overdue & paid bills with payment history
   fastify.get('/api/bills', { preHandler: [authenticate, requireHouseholdMembership] }, async (request) => {
     const bills = await repository.getBills(request.householdId);
     return { bills };
@@ -24,23 +24,45 @@ export async function billRoutes(fastify) {
       dueDate: data.due_date,
       responsibleMemberId: data.responsible_member_id || request.user.id,
       isRecurring: !!data.is_recurring,
-      recurrenceInterval: data.recurrence_interval || 'monthly'
+      recurrenceInterval: data.recurrence_interval || 'monthly',
+      customIntervalDays: data.custom_interval_days || null,
+      actorId: request.user.id
     });
     return reply.code(201).send(bill);
   });
 
-  // Mark bill paid -> creates linked household expense atomically
+  // Update bill
+  fastify.patch('/api/bills/:id', { preHandler: [authenticate, requireHouseholdMembership] }, async (request, reply) => {
+    try {
+      const bill = await repository.updateBill({
+        billId: request.params.id,
+        householdId: request.householdId,
+        updates: request.body || {}
+      });
+      return { success: true, bill };
+    } catch (err) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // Delete bill
+  fastify.delete('/api/bills/:id', { preHandler: [authenticate, requireHouseholdMembership] }, async (request, reply) => {
+    try {
+      return await repository.deleteBill({ billId: request.params.id, householdId: request.householdId });
+    } catch (err) {
+      return reply.code(404).send({ error: err.message });
+    }
+  });
+
+  // Mark bill paid -> creates linked household expense + payment history + advances recurring bill
   fastify.post('/api/bills/:id/pay', { preHandler: [authenticate, requireHouseholdMembership] }, async (request, reply) => {
     const { participants } = request.body || {};
-    const members = await repository.getHouseholdMembers(request.householdId);
-    const participantIds = participants || members.map(m => m.user_id);
-
     try {
       const result = await repository.payBill({
         billId: request.params.id,
         householdId: request.householdId,
         payerId: request.user.id,
-        participants: participantIds
+        participants
       });
       return reply.code(200).send(result);
     } catch (err) {

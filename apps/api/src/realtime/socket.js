@@ -1,6 +1,7 @@
 import { Server } from 'socket.io';
 import { repository } from '../database/repository.js';
 import { config } from '../config.js';
+import { verifyBearerToken } from '../middleware/auth.js';
 
 let ioInstance = null;
 
@@ -14,23 +15,21 @@ export function initSocket(server) {
 
   io.use(async (socket, next) => {
     try {
-      const token = socket.handshake.auth?.token || socket.handshake.query?.token;
-      let userId = socket.handshake.auth?.userId || socket.handshake.query?.userId;
+      const authHeader = socket.handshake.headers?.authorization;
+      const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.substring(7).trim() : null;
+      const token = socket.handshake.auth?.token || socket.handshake.query?.token || bearerToken;
 
-      if (!userId && token) {
-        const user = await repository.getProfile(token);
-        if (user) userId = user.id;
+      if (!token) {
+        return next(new Error('Authentication error: JWT token is required'));
       }
 
-      if (!userId) {
-        // Default to demo user if unspecified
-        userId = '00000000-0000-0000-0000-000000000003';
+      const verified = await verifyBearerToken(token);
+      if (!verified) {
+        return next(new Error('Authentication error: Invalid or expired JWT token'));
       }
 
-      const profile = await repository.getProfile(userId);
-      if (!profile) return next(new Error('Authentication error: User not found'));
-
-      socket.data.user = profile;
+      socket.data.user = verified.user;
+      socket.data.claims = verified.decoded;
       next();
     } catch (err) {
       next(new Error('Socket authentication error: ' + err.message));
@@ -39,21 +38,29 @@ export function initSocket(server) {
 
   io.on('connection', async (socket) => {
     const user = socket.data.user;
-    console.log(`[Socket.IO] Connected: ${user.full_name} (${socket.id})`);
 
-    // Handle joining household room after validating authorization
     socket.on('household:join', async (householdId, callback) => {
       try {
+        if (!householdId) {
+          if (callback) callback({ success: false, error: 'householdId is required' });
+          return;
+        }
         const memberships = await repository.getUserMemberships(user.id);
-        const isMember = memberships.some(m => m.household_id === householdId);
+        const isMember = memberships.some((m) => m.household_id === householdId);
 
         if (!isMember) {
-          if (callback) callback({ success: false, error: 'Unauthorized for this household' });
+          if (callback) callback({ success: false, error: 'Forbidden: Unauthorized for this household' });
           return;
         }
 
+        // Leave any previous household rooms so events stay strictly isolated
+        for (const room of socket.rooms) {
+          if (room.startsWith('household:') && room !== `household:${householdId}`) {
+            socket.leave(room);
+          }
+        }
+
         socket.join(`household:${householdId}`);
-        console.log(`[Socket.IO] ${user.full_name} joined room household:${householdId}`);
         if (callback) callback({ success: true, room: `household:${householdId}` });
       } catch (err) {
         if (callback) callback({ success: false, error: err.message });
@@ -61,12 +68,7 @@ export function initSocket(server) {
     });
 
     socket.on('household:leave', (householdId) => {
-      socket.leave(`household:${householdId}`);
-      console.log(`[Socket.IO] ${user.full_name} left room household:${householdId}`);
-    });
-
-    socket.on('disconnect', () => {
-      console.log(`[Socket.IO] Disconnected: ${user.full_name} (${socket.id})`);
+      if (householdId) socket.leave(`household:${householdId}`);
     });
   });
 

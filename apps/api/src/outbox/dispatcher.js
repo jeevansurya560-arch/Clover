@@ -2,6 +2,7 @@ import { repository } from '../database/repository.js';
 import { getIO } from '../realtime/socket.js';
 
 let intervalHandle = null;
+const inFlightIds = new Set();
 
 /**
  * Background Outbox Event Dispatcher
@@ -17,23 +18,26 @@ export function startOutboxDispatcher() {
 
       const pendingEvents = await repository.getPendingOutbox();
       for (const event of pendingEvents) {
-        const roomName = `household:${event.household_id}`;
-        
-        // Broadcast event to connected household roommates
-        io.to(roomName).emit(event.event_type, {
-          id: event.id,
-          householdId: event.household_id,
-          eventType: event.event_type,
-          payload: event.payload,
-          timestamp: event.created_at
-        });
-
-        await repository.markOutboxDelivered(event.id);
+        if (inFlightIds.has(event.id)) continue;
+        inFlightIds.add(event.id);
+        try {
+          const roomName = `household:${event.household_id}`;
+          io.to(roomName).emit(event.event_type, {
+            id: event.id,
+            householdId: event.household_id,
+            eventType: event.event_type,
+            payload: event.payload,
+            timestamp: event.created_at
+          });
+          await repository.markOutboxDelivered(event.id);
+        } finally {
+          inFlightIds.delete(event.id);
+        }
       }
     } catch (err) {
       console.error('[Outbox Dispatcher Error]', err.message);
     }
-  }, 1000);
+  }, 500);
 }
 
 export function stopOutboxDispatcher() {
@@ -41,4 +45,5 @@ export function stopOutboxDispatcher() {
     clearInterval(intervalHandle);
     intervalHandle = null;
   }
+  inFlightIds.clear();
 }

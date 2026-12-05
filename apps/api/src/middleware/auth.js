@@ -1,57 +1,83 @@
+import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
 import { repository } from '../database/repository.js';
 
 /**
- * Authentication and Household Isolation Middleware
+ * Sign a JWT access token with unique jti for session revocation support.
+ */
+export function signAuthToken(user, { secret, expiresIn = '7d' } = {}) {
+  const signingSecret = secret || process.env.JWT_SECRET || config.jwtSecret;
+  const jti = crypto.randomUUID();
+  const token = jwt.sign(
+    { sub: user.id, email: user.email, jti },
+    signingSecret,
+    { expiresIn }
+  );
+  const decoded = jwt.decode(token);
+  const expiresAt = decoded?.exp ? new Date(decoded.exp * 1000).toISOString() : new Date(Date.now() + 7 * 86400000).toISOString();
+  return { token, jti, expiresAt };
+}
+
+/**
+ * Verify a JWT token and return decoded claims or null.
+ */
+export async function verifyBearerToken(token, env = process.env) {
+  if (!token || typeof token !== 'string') return null;
+  const secret = env.JWT_SECRET || process.env.JWT_SECRET || config.jwtSecret;
+  let decoded;
+  try {
+    decoded = jwt.verify(token, secret);
+  } catch {
+    return null;
+  }
+
+  const userId = decoded?.sub || decoded?.userId;
+  if (!userId) return null;
+
+  if (decoded.jti) {
+    const revoked = await repository.isSessionRevoked(decoded.jti);
+    if (revoked) return null;
+  }
+
+  const user = await repository.getProfile(userId);
+  if (!user) return null;
+
+  return { user, decoded };
+}
+
+/**
+ * Strict Authentication Middleware (No demo fallback, no raw UUID tokens).
  */
 export async function authenticate(request, reply) {
-  try {
-    const authHeader = request.headers.authorization;
-    let userId = null;
-
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.substring(7);
-      try {
-        const decoded = jwt.verify(token, config.jwtSecret);
-        userId = decoded.sub || decoded.userId;
-      } catch {
-        // If not a signed JWT, check if it's a direct user ID / dev token
-        const profile = await repository.getProfile(token);
-        if (profile) userId = profile.id;
-      }
-    }
-
-    // Dev fallback header
-    if (!userId && request.headers['x-user-id']) {
-      userId = request.headers['x-user-id'];
-    }
-
-    // Default to "You (Alex)" if testing in local dev without explicit headers
-    if (!userId) {
-      userId = '00000000-0000-0000-0000-000000000003';
-    }
-
-    const user = await repository.getProfile(userId);
-    if (!user) {
-      return reply.code(401).send({ error: 'Unauthorized: User not found' });
-    }
-
-    request.user = user;
-  } catch (err) {
-    return reply.code(401).send({ error: 'Authentication failed', message: err.message });
+  const authHeader = request.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return reply.code(401).send({ error: 'Unauthorized: Bearer token is required' });
   }
+
+  const token = authHeader.substring(7).trim();
+  const verified = await verifyBearerToken(token);
+  if (!verified) {
+    return reply.code(401).send({ error: 'Unauthorized: Invalid or expired session token' });
+  }
+
+  request.user = verified.user;
+  request.authClaims = verified.decoded;
 }
 
 /**
  * Enforce Household Scoping & Membership Isolation
  */
 export async function requireHouseholdMembership(request, reply) {
-  const householdId = request.headers['x-household-id'] || request.params.householdId || request.query.householdId || request.body?.householdId;
-  
-  if (!householdId) {
-    // If no specific household is requested, resolve the user's primary active household
-    const memberships = await repository.getUserMemberships(request.user.id);
+  const explicitHouseholdId =
+    request.headers['x-household-id'] ||
+    request.params?.householdId ||
+    request.query?.householdId ||
+    request.body?.householdId;
+
+  const memberships = await repository.getUserMemberships(request.user.id);
+
+  if (!explicitHouseholdId) {
     if (memberships.length === 0) {
       return reply.code(403).send({ error: 'Forbidden: No active household memberships found for user' });
     }
@@ -60,15 +86,24 @@ export async function requireHouseholdMembership(request, reply) {
     return;
   }
 
-  const memberships = await repository.getUserMemberships(request.user.id);
-  const activeMem = memberships.find(m => m.household_id === householdId);
-
+  const activeMem = memberships.find((m) => m.household_id === explicitHouseholdId);
   if (!activeMem) {
     return reply.code(403).send({
       error: 'Forbidden: Household isolation violation. User is not an authorized member of this household.'
     });
   }
 
-  request.householdId = householdId;
+  request.householdId = explicitHouseholdId;
   request.membership = activeMem;
+}
+
+/**
+ * Enforce Admin Role within Household
+ */
+export async function requireHouseholdAdmin(request, reply) {
+  if (!request.membership || request.membership.role !== 'admin') {
+    return reply.code(403).send({
+      error: 'Forbidden: Household admin privileges required for this action.'
+    });
+  }
 }

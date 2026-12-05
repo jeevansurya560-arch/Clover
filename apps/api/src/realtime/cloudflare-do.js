@@ -1,22 +1,25 @@
 /**
  * HouseholdRealtimeDO — Cloudflare Durable Object for Household Real-Time Coordination
- * Manages WebSocket connections for a single household room, broadcasting events
- * in real-time with sub-millisecond edge latency and auto-reconnect support.
+ * Manages authenticated WebSocket connections for a single household room.
  */
 export class HouseholdRealtimeDO {
   constructor(state, env) {
     this.state = state;
     this.env = env;
-    this.sessions = new Map(); // socket -> { userId, connectedAt }
+    this.sessions = new Map(); // socket -> { userId, householdId, connectedAt }
   }
 
   async fetch(request) {
     const url = new URL(request.url);
 
-    // 1. WebSocket Upgrade Endpoint
+    // 1. Authenticated WebSocket Upgrade Endpoint (validated by Worker entrypoint)
     if (request.headers.get('Upgrade') === 'websocket') {
-      const userId = url.searchParams.get('userId') || 'anonymous';
-      const householdId = url.searchParams.get('householdId');
+      const userId = request.headers.get('x-verified-user-id') || url.searchParams.get('userId');
+      const householdId = request.headers.get('x-verified-household-id') || url.searchParams.get('householdId');
+
+      if (!userId || !householdId) {
+        return new Response('Unauthorized WebSocket upgrade', { status: 401 });
+      }
 
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
@@ -24,15 +27,9 @@ export class HouseholdRealtimeDO {
       server.accept();
       this.sessions.set(server, { userId, householdId, connectedAt: new Date().toISOString() });
 
-      // Send connection acknowledgement
       server.send(JSON.stringify({
         type: 'connect',
-        data: {
-          status: 'connected',
-          householdId,
-          userId,
-          timestamp: new Date().toISOString()
-        }
+        data: { status: 'connected', householdId, userId, timestamp: new Date().toISOString() }
       }));
 
       server.addEventListener('message', (event) => {
@@ -41,11 +38,7 @@ export class HouseholdRealtimeDO {
           if (msg.type === 'ping') {
             server.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
           } else if (msg.type === 'household:join') {
-            server.send(JSON.stringify({
-              type: 'household:joined',
-              householdId,
-              status: 'active'
-            }));
+            server.send(JSON.stringify({ type: 'household:joined', householdId, status: 'active' }));
           }
         } catch {
           // Ignore malformed client frames
@@ -63,15 +56,19 @@ export class HouseholdRealtimeDO {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // 2. Internal Event Broadcast (called by API outbox or mutations)
+    // 2. Internal Event Broadcast
     if (request.method === 'POST' && url.pathname.endsWith('/broadcast')) {
       const body = await request.json();
+      const eventType = body.eventType || body.event_type;
+      const householdId = body.householdId || body.household_id;
       const message = JSON.stringify({
-        type: body.eventType,
-        data: body.payload,
-        householdId: body.householdId,
         id: body.id,
-        timestamp: body.timestamp || new Date().toISOString()
+        type: eventType,
+        eventType,
+        data: body.payload,
+        payload: body.payload,
+        householdId,
+        timestamp: body.timestamp || body.created_at || new Date().toISOString()
       });
 
       let delivered = 0;
@@ -84,19 +81,14 @@ export class HouseholdRealtimeDO {
         }
       }
 
-      return Response.json({
-        success: true,
-        deliveredTo: delivered,
-        totalSessions: this.sessions.size
-      });
+      return Response.json({ success: true, deliveredTo: delivered, totalSessions: this.sessions.size });
     }
 
-    // 3. Room Status inspection
     if (url.pathname.endsWith('/status')) {
       return Response.json({
         householdId: url.searchParams.get('householdId'),
         activeConnections: this.sessions.size,
-        users: Array.from(this.sessions.values()).map(s => s.userId)
+        users: Array.from(this.sessions.values()).map((s) => s.userId)
       });
     }
 
