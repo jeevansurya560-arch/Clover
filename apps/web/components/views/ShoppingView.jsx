@@ -1,302 +1,468 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRoomSync } from '../../lib/context.jsx';
 import { fetchApi } from '../../lib/api.js';
-import { PixelBasket, UserAvatar } from '../PixelIcons.jsx';
-import { Plus, Check, ShoppingBag, X } from 'lucide-react';
 import { toPaise } from '@roomsync/shared';
+import {
+  ModuleMasthead,
+  BentoCard,
+  Button,
+  Badge,
+  Modal,
+  SkeletonCard,
+  ErrorBanner,
+  EmptyState,
+} from '../ui/Primitives.jsx';
+import { PixelBasket } from '../PixelIcons.jsx';
+import { Plus, ShoppingCart, Check, Trash2, ArrowRightLeft } from 'lucide-react';
 
 export function ShoppingView() {
-  const { currentHousehold, currentUser, profiles } = useRoomSync();
+  const { currentHousehold, currentUser, members } = useRoomSync();
   const queryClient = useQueryClient();
+  const hid = currentHousehold?.id;
 
-  const [activeTab, setActiveTab] = useState('pending'); // 'pending' | 'purchased'
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [showConvertModal, setShowConvertModal] = useState(false);
-  const [selectedItemForExpense, setSelectedItemForExpense] = useState(null);
-
-  // Form states
+  const [activeListId, setActiveListId] = useState('all');
+  const [newListName, setNewListName] = useState('');
   const [itemName, setItemName] = useState('');
   const [quantity, setQuantity] = useState('1');
+  const [category, setCategory] = useState('groceries');
   const [assignedTo, setAssignedTo] = useState('');
-  const [expenseRupees, setExpenseRupees] = useState('');
 
-  // Queries
-  const { data: shoppingData } = useQuery({
-    queryKey: ['shopping', currentHousehold.id],
-    queryFn: () => fetchApi('/api/shopping', { householdId: currentHousehold.id, userId: currentUser.id })
+  const [convertTarget, setConvertTarget] = useState(null);
+  const [convertAmountStr, setConvertAmountStr] = useState('');
+  const [convertParticipants, setConvertParticipants] = useState([]);
+  const [convertError, setConvertError] = useState('');
+
+  const { data: listData } = useQuery({
+    queryKey: ['shopping-lists', hid],
+    queryFn: () => fetchApi('/api/shopping/lists', { householdId: hid }),
+    enabled: Boolean(hid),
   });
 
-  // Mutations
+  const { data: itemData, isLoading, error } = useQuery({
+    queryKey: ['shopping', hid],
+    queryFn: () => fetchApi('/api/shopping', { householdId: hid }),
+    enabled: Boolean(hid),
+  });
+
+  const invalidateAll = () => {
+    queryClient.invalidateQueries({ queryKey: ['shopping'] });
+    queryClient.invalidateQueries({ queryKey: ['shopping-lists'] });
+    queryClient.invalidateQueries({ queryKey: ['expenses'] });
+    queryClient.invalidateQueries({ queryKey: ['balances'] });
+    queryClient.invalidateQueries({ queryKey: ['activity'] });
+  };
+
+  const createListMutation = useMutation({
+    mutationFn: (name) => fetchApi('/api/shopping/lists', { method: 'POST', householdId: hid, body: { name } }),
+    onSuccess: (res) => {
+      invalidateAll();
+      setNewListName('');
+      if (res?.id) setActiveListId(res.id);
+    },
+  });
+
   const addItemMutation = useMutation({
-    mutationFn: (body) => fetchApi('/api/shopping', {
-      method: 'POST',
-      body,
-      householdId: currentHousehold.id,
-      userId: currentUser.id
-    }),
+    mutationFn: (payload) => fetchApi('/api/shopping', { method: 'POST', householdId: hid, body: payload }),
     onSuccess: () => {
-      queryClient.invalidateQueries();
-      setShowAddModal(false);
+      invalidateAll();
       setItemName('');
       setQuantity('1');
-    }
+    },
   });
 
-  const toggleStatusMutation = useMutation({
-    mutationFn: ({ id, status }) => fetchApi(`/api/shopping/${id}`, {
-      method: 'PATCH',
-      body: { status },
-      householdId: currentHousehold.id,
-      userId: currentUser.id
-    }),
-    onSuccess: () => queryClient.invalidateQueries()
+  const updateStatusMutation = useMutation({
+    mutationFn: ({ id, status }) =>
+      fetchApi(`/api/shopping/${id}`, { method: 'PATCH', householdId: hid, body: { status } }),
+    onSuccess: invalidateAll,
   });
 
-  const convertToExpenseMutation = useMutation({
-    mutationFn: ({ id, amount_paise }) => fetchApi(`/api/shopping/${id}/convert-to-expense`, {
-      method: 'POST',
-      body: {
-        amount_paise,
-        participants: profiles.map(p => p.id)
-      },
-      householdId: currentHousehold.id,
-      userId: currentUser.id
-    }),
+  const deleteItemMutation = useMutation({
+    mutationFn: (id) => fetchApi(`/api/shopping/${id}`, { method: 'DELETE', householdId: hid }),
+    onSuccess: invalidateAll,
+  });
+
+  const convertMutation = useMutation({
+    mutationFn: ({ id, amount_paise, participants }) =>
+      fetchApi(`/api/shopping/${id}/convert-to-expense`, {
+        method: 'POST',
+        householdId: hid,
+        body: { amount_paise, participants },
+      }),
     onSuccess: () => {
-      queryClient.invalidateQueries();
-      setShowConvertModal(false);
-      setSelectedItemForExpense(null);
-      setExpenseRupees('');
-    }
+      invalidateAll();
+      setConvertTarget(null);
+      setConvertAmountStr('');
+      setConvertError('');
+    },
+    onError: (err) => setConvertError(err.message),
   });
 
-  const allItems = shoppingData?.items || [];
-  const pendingItems = allItems.filter(i => i.status === 'pending');
-  const purchasedItems = allItems.filter(i => i.status === 'purchased');
-  const displayedItems = activeTab === 'pending' ? pendingItems : purchasedItems;
+  const lists = listData?.lists || [];
+  const items = itemData?.items || [];
+
+  const filteredItems = useMemo(() => {
+    if (activeListId === 'all') return items;
+    return items.filter((i) => i.list_id === activeListId);
+  }, [items, activeListId]);
+
+  const pendingItems = filteredItems.filter((i) => i.status === 'pending');
+  const purchasedItems = filteredItems.filter((i) => i.status === 'purchased');
+  const completionPct =
+    filteredItems.length > 0 ? Math.round((purchasedItems.length / filteredItems.length) * 100) : 0;
 
   const handleAddItem = (e) => {
     e.preventDefault();
-    if (!itemName) return;
+    if (!itemName.trim()) return;
     addItemMutation.mutate({
-      item_name: itemName,
-      quantity,
-      assigned_to: assignedTo || null
+      item_name: itemName.trim(),
+      quantity: quantity.trim() || '1',
+      category,
+      assigned_to: assignedTo || null,
+      list_id: activeListId !== 'all' ? activeListId : lists[0]?.id || null,
     });
   };
 
-  const handleConvert = (e) => {
+  const openConvert = (item) => {
+    setConvertTarget(item);
+    setConvertAmountStr('');
+    setConvertParticipants(members.map((m) => m.user_id));
+    setConvertError('');
+  };
+
+  const handleConvertSubmit = (e) => {
     e.preventDefault();
-    if (!selectedItemForExpense || !expenseRupees) return;
-    convertToExpenseMutation.mutate({
-      id: selectedItemForExpense.id,
-      amount_paise: toPaise(expenseRupees)
+    setConvertError('');
+    let paise;
+    try {
+      paise = toPaise(convertAmountStr);
+      if (paise <= 0) throw new Error();
+    } catch {
+      setConvertError('Enter a valid positive INR price paid.');
+      return;
+    }
+    convertMutation.mutate({
+      id: convertTarget.id,
+      amount_paise: paise,
+      participants: convertParticipants.length > 0 ? convertParticipants : members.map((m) => m.user_id),
     });
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
-          <h1 style={{ fontSize: '26px', fontWeight: 800 }}>The apartment shopping list</h1>
-          <p style={{ fontSize: '14px', color: 'var(--text-muted)' }}>Buy together, live better.</p>
-        </div>
-        <button onClick={() => setShowAddModal(true)} className="nb-btn nb-btn-primary">
-          <Plus size={18} /> Add Item
-        </button>
-      </div>
+    <div className="flex flex-col">
+      <ModuleMasthead
+        indexCode="05"
+        kicker="PANTRY & PROCUREMENT"
+        title="Shared Shopping Lists"
+        subtitle="Coordinate groceries and supplies, then convert purchased baskets directly into ledger expenses."
+        accent="sand"
+      />
 
-      {/* Main Container */}
-      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '20px' }}>
-        {/* Left Column: Items Table */}
-        <div className="nb-card" style={{ padding: '20px' }}>
-          {/* Tabs: To Buy (N) vs Purchased (N) */}
-          <div style={{ display: 'flex', gap: '10px', borderBottom: '2px solid #30263E', paddingBottom: '12px', marginBottom: '16px' }}>
-            <button
-              onClick={() => setActiveTab('pending')}
-              style={{
-                padding: '6px 14px',
-                borderRadius: '9999px',
-                border: activeTab === 'pending' ? '2px solid #30263E' : '2px solid transparent',
-                background: activeTab === 'pending' ? 'var(--arcade-lilac)' : 'transparent',
-                fontWeight: 700,
-                fontSize: '13px',
-                cursor: 'pointer'
-              }}
-            >
-              To Buy ({pendingItems.length})
-            </button>
-            <button
-              onClick={() => setActiveTab('purchased')}
-              style={{
-                padding: '6px 14px',
-                borderRadius: '9999px',
-                border: activeTab === 'purchased' ? '2px solid #30263E' : '2px solid transparent',
-                background: activeTab === 'purchased' ? 'var(--arcade-lilac)' : 'transparent',
-                fontWeight: 700,
-                fontSize: '13px',
-                cursor: 'pointer'
-              }}
-            >
-              Purchased ({purchasedItems.length})
-            </button>
-          </div>
+      <ErrorBanner error={error || addItemMutation.error || updateStatusMutation.error} />
 
-          {/* Table Header */}
-          <div style={{ display: 'grid', gridTemplateColumns: '40px 1.5fr 1fr 1fr 100px', padding: '8px 12px', fontSize: '11px', fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-            <span></span>
-            <span>Item</span>
-            <span>Qty</span>
-            <span>Assigned</span>
-            <span>Status</span>
-          </div>
+      {/* Asymmetric Split: 4 cols Lists & Quick-Add Rail + 8 cols 2-Zone Workspace */}
+      <div className="bento-grid">
+        <div className="bento-span-4 flex flex-col gap-4">
+          <BentoCard span={4} variant="sand" headerStrip="ACTIVE LISTS & PROGRESS" indexLabel={`${completionPct}%`}>
+            <div className="flex flex-col gap-2 mb-4">
+              <button
+                type="button"
+                onClick={() => setActiveListId('all')}
+                className="flex items-center justify-between px-3 py-2 border-2 border-[var(--rs-ink)] font-display font-bold text-xs cursor-pointer"
+                style={{
+                  backgroundColor: activeListId === 'all' ? '#2446C8' : '#FAF7F0',
+                  color: activeListId === 'all' ? '#FAF7F0' : '#28201C',
+                }}
+              >
+                <span>ALL HOUSEHOLD LISTS</span>
+                <span className="font-mono-num">{items.length}</span>
+              </button>
 
-          {/* Table Rows */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {displayedItems.length === 0 ? (
-              <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                No items in this list. Add what needs to be bought!
-              </div>
-            ) : (
-              displayedItems.map((item) => (
-                <div
-                  key={item.id}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '40px 1.5fr 1fr 1fr 100px',
-                    alignItems: 'center',
-                    padding: '10px 12px',
-                    border: '1.5px solid #30263E',
-                    borderRadius: '8px',
-                    background: item.status === 'purchased' ? '#F4FBF7' : '#FFFFFF'
-                  }}
-                >
-                  {/* Checkbox */}
-                  <input
-                    type="checkbox"
-                    checked={item.status === 'purchased'}
-                    onChange={() => toggleStatusMutation.mutate({
-                      id: item.id,
-                      status: item.status === 'purchased' ? 'pending' : 'purchased'
-                    })}
-                    style={{ width: '18px', height: '18px', cursor: 'pointer' }}
-                  />
-
-                  {/* Item Name */}
-                  <div style={{ fontWeight: 700, fontSize: '14px', textDecoration: item.status === 'purchased' ? 'line-through' : 'none' }}>
-                    {item.item_name}
-                  </div>
-
-                  {/* Quantity */}
-                  <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-                    {item.quantity}
-                  </div>
-
-                  {/* Assigned Person */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', fontWeight: 600 }}>
-                    <UserAvatar name={item.assigned_name} size={22} />
-                    {item.assigned_name}
-                  </div>
-
-                  {/* Status / Convert Action */}
-                  <div>
-                    {item.status === 'purchased' ? (
-                      item.linked_expense_id ? (
-                        <span className="nb-badge" style={{ background: '#B6F0D2' }}>Converted</span>
-                      ) : (
-                        <button
-                          onClick={() => {
-                            setSelectedItemForExpense(item);
-                            setShowConvertModal(true);
-                          }}
-                          className="nb-btn"
-                          style={{ padding: '3px 8px', fontSize: '11px', background: 'var(--pixel-pink)' }}
-                        >
-                          → Expense
-                        </button>
-                      )
-                    ) : (
-                      <span className="nb-badge" style={{ background: '#FFE88A' }}>Pending</span>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Right Column: Pixel Art Inspiration Card */}
-        <div className="nb-card" style={{ padding: '24px', background: '#FFF9E6', display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: '16px', alignSelf: 'start' }}>
-          <PixelBasket size={80} />
-          <h3 style={{ fontSize: '18px', fontWeight: 800 }}>Let's shop!</h3>
-          <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-            Keep track of what the apartment needs. Check off items as you buy them and convert purchases directly into shared expenses.
-          </p>
-          <button onClick={() => setShowAddModal(true)} className="nb-btn nb-btn-primary" style={{ width: '100%' }}>
-            Add Grocery Item
-          </button>
-        </div>
-      </div>
-
-      {/* Add Item Modal */}
-      {showAddModal && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}>
-          <div className="nb-card" style={{ width: '400px', padding: '24px', background: '#FFFFFF' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <h2 style={{ fontSize: '18px', fontWeight: 800 }}>Add Shopping Item</h2>
-              <button onClick={() => setShowAddModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={20} /></button>
+              {lists.map((l) => {
+                const active = activeListId === l.id;
+                const count = items.filter((i) => i.list_id === l.id).length;
+                return (
+                  <button
+                    key={l.id}
+                    type="button"
+                    onClick={() => setActiveListId(l.id)}
+                    className="flex items-center justify-between px-3 py-2 border-2 border-[var(--rs-ink)] font-display font-bold text-xs cursor-pointer"
+                    style={{
+                      backgroundColor: active ? '#D65B3E' : '#FAF7F0',
+                      color: active ? '#FAF7F0' : '#28201C',
+                    }}
+                  >
+                    <span className="truncate">{l.name}</span>
+                    <span className="font-mono-num">{count}</span>
+                  </button>
+                );
+              })}
             </div>
-            <form onSubmit={handleAddItem} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+
+            <div className="mb-4">
+              <div className="flex justify-between text-[11px] font-mono-num mb-1">
+                <span>CART COMPLETION</span>
+                <span>{purchasedItems.length}/{filteredItems.length}</span>
+              </div>
+              <div className="h-3 border-2 border-[var(--rs-ink)] bg-[#FAF7F0]">
+                <div className="h-full bg-[#2446C8]" style={{ width: `${completionPct}%` }} />
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (newListName.trim()) createListMutation.mutate(newListName.trim());
+              }}
+              className="flex gap-2 pt-3 border-t border-[var(--rs-ink)]"
+            >
+              <input
+                type="text"
+                value={newListName}
+                onChange={(e) => setNewListName(e.target.value)}
+                placeholder="New list title..."
+                aria-label="New shopping list name"
+                className="eb-input text-xs py-1.5"
+              />
+              <Button type="submit" size="sm" variant="dark" disabled={createListMutation.isPending}>
+                Create
+              </Button>
+            </form>
+          </BentoCard>
+
+          <BentoCard span={4} variant="paper" kicker="QUICK APPEND" title="Add Item" indexLabel="INPUT">
+            <form onSubmit={handleAddItem} className="flex flex-col gap-3">
               <div>
-                <label style={{ fontSize: '12px', fontWeight: 700 }}>Item Name</label>
-                <input className="nb-input" value={itemName} onChange={(e) => setItemName(e.target.value)} placeholder="e.g. Milk, Eggs, Dishwashing liquid" required />
+                <label htmlFor="shop-item" className="editorial-kicker block mb-1">Item Name</label>
+                <input
+                  id="shop-item"
+                  type="text"
+                  className="eb-input"
+                  placeholder="e.g., Almond Milk & Coffee"
+                  value={itemName}
+                  onChange={(e) => setItemName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="shop-qty" className="editorial-kicker block mb-1">Quantity</label>
+                  <input
+                    id="shop-qty"
+                    type="text"
+                    className="eb-input font-mono-num"
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="shop-cat" className="editorial-kicker block mb-1">Category</label>
+                  <select id="shop-cat" className="eb-input" value={category} onChange={(e) => setCategory(e.target.value)}>
+                    <option value="groceries">Groceries</option>
+                    <option value="household">Household</option>
+                    <option value="food">Pantry</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
               </div>
               <div>
-                <label style={{ fontSize: '12px', fontWeight: 700 }}>Quantity</label>
-                <input className="nb-input" value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="e.g. 2 packs, 1 loaf" />
-              </div>
-              <div>
-                <label style={{ fontSize: '12px', fontWeight: 700 }}>Assign Purchaser (Optional)</label>
-                <select className="nb-input" value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)}>
-                  <option value="">Anyone</option>
-                  {profiles.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}
+                <label htmlFor="shop-assign" className="editorial-kicker block mb-1">Assign Shopper</label>
+                <select id="shop-assign" className="eb-input" value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)}>
+                  <option value="">Any Roommate</option>
+                  {members.map((m) => (
+                    <option key={m.user_id} value={m.user_id}>{m.full_name}</option>
+                  ))}
                 </select>
               </div>
-              <button type="submit" className="nb-btn nb-btn-primary" style={{ marginTop: '8px' }}>
-                Add to List
-              </button>
+              <Button type="submit" variant="primary" disabled={addItemMutation.isPending}>
+                <Plus size={15} /> Add to Cart
+              </Button>
             </form>
-          </div>
+          </BentoCard>
         </div>
-      )}
 
-      {/* Convert to Expense Modal */}
-      {showConvertModal && selectedItemForExpense && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}>
-          <div className="nb-card" style={{ width: '400px', padding: '24px', background: '#FFFFFF' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <h2 style={{ fontSize: '18px', fontWeight: 800 }}>Convert to Shared Expense</h2>
-              <button onClick={() => setShowConvertModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={20} /></button>
-            </div>
-            <form onSubmit={handleConvert} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <p style={{ fontSize: '14px', fontWeight: 600 }}>
-                Converting <strong>{selectedItemForExpense.item_name}</strong> into a shared expense split equally among all roommates.
-              </p>
-              <div>
-                <label style={{ fontSize: '12px', fontWeight: 700 }}>Total Paid (₹)</label>
-                <input className="nb-input" type="number" step="0.01" value={expenseRupees} onChange={(e) => setExpenseRupees(e.target.value)} placeholder="e.g. 150" required />
-              </div>
-              <button type="submit" className="nb-btn nb-btn-primary" style={{ marginTop: '8px' }}>
-                Confirm & Create Expense
-              </button>
-            </form>
-          </div>
+        {/* Right 8 cols: Pending Checklist + Purchased / Expense Bridge */}
+        <div className="bento-span-8 flex flex-col gap-4">
+          {isLoading ? (
+            <SkeletonCard height="260px" />
+          ) : (
+            <>
+              <BentoCard
+                span={8}
+                variant="paper"
+                kicker="TO PURCHASE"
+                title={`Active Checklist (${pendingItems.length})`}
+                indexLabel="QUEUE"
+              >
+                {pendingItems.length === 0 ? (
+                  <EmptyState
+                    icon={<PixelBasket size={44} />}
+                    title="Shopping queue clear"
+                    subtitle="Add household groceries or toiletries using the quick-append rail."
+                  />
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {pendingItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3.5 border-2 border-[var(--rs-ink)] bg-[#FFFFFF] flex flex-col justify-between gap-3"
+                        style={{ borderLeft: '4px solid #2446C8' }}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-sm">{item.item_name}</div>
+                            <div className="font-mono-num text-[11px] text-[var(--text-muted)] mt-0.5">
+                              Qty: {item.quantity} · {item.category}
+                            </div>
+                          </div>
+                          <Badge color="paleBlue" size="xs">
+                            {item.assigned_name || 'Open'}
+                          </Badge>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--rs-warm-grey)]">
+                          <Button
+                            size="sm"
+                            variant="ultramarine"
+                            onClick={() => updateStatusMutation.mutate({ id: item.id, status: 'purchased' })}
+                          >
+                            <Check size={13} /> Bought
+                          </Button>
+                          <div className="flex items-center gap-1.5">
+                            <Button size="sm" variant="sand" onClick={() => openConvert(item)}>
+                              <ArrowRightLeft size={13} /> Split Bill
+                            </Button>
+                            <button
+                              type="button"
+                              onClick={() => deleteItemMutation.mutate(item.id)}
+                              aria-label={`Remove ${item.item_name}`}
+                              className="p-1.5 border border-[var(--rs-ink)] bg-[var(--rs-muted-terracotta)] cursor-pointer"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </BentoCard>
+
+              <BentoCard
+                span={8}
+                variant="paper"
+                kicker="STAGING DECK"
+                title={`Purchased Items (${purchasedItems.length})`}
+                indexLabel="BOUGHT"
+              >
+                {purchasedItems.length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)] m-0">
+                    Items marked bought appear here and can be converted into a household expense anytime.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {purchasedItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="px-3.5 py-2.5 border-2 border-[var(--rs-ink)] bg-[#FFFFFF] flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-bold text-sm line-through opacity-75">{item.item_name}</div>
+                          <div className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                            Qty: {item.quantity} · {item.linked_expense_id ? 'Posted to ledger' : 'Ready to split'}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {item.linked_expense_id ? (
+                            <Badge color="mutedBlue" size="xs">CONVERTED</Badge>
+                          ) : (
+                            <Button size="sm" variant="primary" onClick={() => openConvert(item)}>
+                              <ShoppingCart size={13} /> Convert to Expense
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => updateStatusMutation.mutate({ id: item.id, status: 'pending' })}
+                          >
+                            Reopen
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </BentoCard>
+            </>
+          )}
         </div>
-      )}
+      </div>
+
+      <Modal
+        isOpen={Boolean(convertTarget)}
+        onClose={() => setConvertTarget(null)}
+        title="Convert Basket Item to Expense"
+        maxWidth="440px"
+        headerColor="#D65B3E"
+      >
+        {convertTarget && (
+          <form onSubmit={handleConvertSubmit} className="flex flex-col gap-3.5">
+            <ErrorBanner error={convertError} />
+            <div className="p-3 border-2 border-[var(--rs-ink)] bg-[var(--rs-sand)]">
+              <div className="editorial-kicker text-[var(--text-muted)]">ITEM TO SPLIT</div>
+              <div className="font-display font-bold text-base mt-0.5">{convertTarget.item_name}</div>
+            </div>
+            <div>
+              <label htmlFor="conv-amt" className="editorial-kicker block mb-1">Total Paid (INR)</label>
+              <input
+                id="conv-amt"
+                type="number"
+                step="0.01"
+                min="0.01"
+                className="eb-input font-mono-num"
+                placeholder="350"
+                value={convertAmountStr}
+                onChange={(e) => setConvertAmountStr(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <span className="editorial-kicker block mb-1">Equal Split Participants ({convertParticipants.length || members.length})</span>
+              <div className="flex flex-wrap gap-2">
+                {members.map((m) => {
+                  const active = convertParticipants.includes(m.user_id);
+                  return (
+                    <button
+                      key={m.user_id}
+                      type="button"
+                      onClick={() =>
+                        setConvertParticipants((prev) =>
+                          prev.includes(m.user_id) ? prev.filter((id) => id !== m.user_id) : [...prev, m.user_id]
+                        )
+                      }
+                      className="px-2.5 py-1 border border-[var(--rs-ink)] text-xs font-bold cursor-pointer"
+                      style={{
+                        backgroundColor: active ? '#2446C8' : '#FAF7F0',
+                        color: active ? '#FAF7F0' : '#28201C',
+                      }}
+                    >
+                      {m.full_name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" onClick={() => setConvertTarget(null)}>Cancel</Button>
+              <Button type="submit" variant="primary" disabled={convertMutation.isPending}>
+                {convertMutation.isPending ? 'Posting...' : `Post Expense as ${currentUser?.full_name?.split(' ')[0]}`}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }
