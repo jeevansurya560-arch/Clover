@@ -1,156 +1,88 @@
-# Clover 🍀✨
-> **One household. One shared workspace. Everything synchronized.**
+# Clover (RoomSync)
 
-Clover is a collaborative, real-time shared household workspace for roommates, bringing finances, shared shopping, chore rotations, recurring bills, and decision polls into a unified digital apartment.
+> **One household. Shared ledger, chores, shopping, bills, and decisions synchronized in real time.**
 
-Designed with the **Dreamhouse Arcade** visual identity (**Neo-Brutalism + Ethereal Pastel + Pixel Art**).
-
----
-
-## 🎨 Dreamhouse Arcade Palette
-
-| Color Name | Hex | Usage |
-|---|---|---|
-| **Cloud Lavender** | `#F5F0FF` | Primary Canvas Background |
-| **Ink Plum** | `#30263E` | Outlines, High-Contrast Text, Hard Shadows |
-| **Pixel Pink** | `#FF9FBF` | Primary Actions & CTAs, Active Nav Pills |
-| **Arcade Lilac** | `#C5B2FF` | Secondary Surfaces, Segmented Filters |
-| **Pixel Mint** | `#B6F0D2` | Completed States, Positive Balances |
-| **Soft Glitch** | `#FFE88A` | Attention Highlights, Gold Coin Details |
-| **Dream Sky** | `#A9E4F2` | Information Badges, Secondary Accents |
-| **Apricot** | `#F3C5A7` | Warm Highlights & Gradients |
+Clover is a production-structured, multi-tenant household collaboration platform built with Next.js 15, Fastify 5, Socket.IO, Prisma ORM, Supabase PostgreSQL, BullMQ/Redis, and Cloudflare Workers + Durable Objects.
 
 ---
 
-## 🏗️ Architecture & Technology Stack
+## Visual Identity: Dreamhouse Arcade
 
-- **Monorepo**: npm workspaces
-  - `apps/web`: Next.js 15 (App Router, JavaScript/JSX, TanStack Query, Socket.IO Client, CSS Tokens)
-  - `apps/api`: Fastify, node-postgres (`pg`), Socket.IO + Transactional Outbox Dispatcher
-  - `apps/worker`: BullMQ, Redis, Background recurring tasks
-  - `packages/shared`: Exact integer paise financial arithmetic, deterministic rounding, validation contracts
-  - `supabase/`: Authoritative PostgreSQL schema migrations & seed data
-- **Real-Time Engine**: Socket.IO + PostgreSQL transactional outbox.
-- **Financial Guarantees**:
-  - Currency: Indian Rupee (`₹`).
-  - Stored strictly in **integer paise** (zero floating-point math).
-  - Deterministic remainder allocation (sum of shares equals total expense exactly).
-  - Authoritative balance calculation: $\text{net} = \text{paid} - \text{shares} + \text{sent} - \text{received}$. Sum across all roommates always totals ₹0.
-  - Greedy debt simplification for minimal settlement transactions.
+- **Language:** Neo-Brutalism × Ethereal Design × Pixel Art
+- **Color Tokens:**
+  - Forest `#173E32`
+  - Cream `#FFF1D4`
+  - Coral `#F27763`
+  - Mint `#C9E9C8`
+  - Ink `#172C25`
+  - Yellow `#F8D967`
+- **Typography:** `Space Grotesk` (headings), `Manrope` (UI & tables), `Silkscreen` (selective pixel tags)
 
 ---
 
-## 📊 System Architecture Diagrams
+## Main Features
 
-### 1. Dual-Channel Client & Gateway Architecture
-```mermaid
-flowchart TB
-    A["Desktop and mobile clients"] --> B["Application API"]
-    A <-->|"Household updates"| C["Real-time gateway (Socket.IO)"]
-    B --> D["Household modules"]
-    D --> E["Primary database (PostgreSQL)"]
-    D --> F["Event outbox"]
-    F --> G["Background worker (BullMQ)"]
-    G --> C
-    G --> H["Reminders and scheduled tasks"]
-```
-
-### 2. Transactional Outbox & Event Lifecycle
-```mermaid
-flowchart TB
-    A["Member submits action"] --> B["API checks identity and household"]
-    B --> C["PostgreSQL transaction"]
-    C --> D["Record + activity + outbox event"]
-    D --> E["Outbox worker"]
-    E --> F["Redis and Socket.IO"]
-    F --> G["Other members refresh affected views"]
-    G --> H["Reconnect: fetch current state"]
-```
-
-### 3. Expense Creation & Settlement Sequence
-```mermaid
-sequenceDiagram
-    participant R as React App
-    participant A as Fastify API
-    participant P as PostgreSQL
-    participant E as Event Dispatcher
-    participant S as Other Roommates
-
-    R->>A: POST expense + idempotency key
-    A->>A: Verify member & calculate shares
-    A->>P: Begin SQL transaction
-    A->>P: Insert expense, shares, and outbox event
-    P-->>A: Commit transaction
-    A-->>R: Return saved expense & balances
-    E->>P: Read committed outbox event
-    E-->>S: Socket.IO broadcast household update
-```
-
-### 4. Database Entity Relationships
-```mermaid
-erDiagram
-    USERS ||--o{ MEMBERSHIPS : joins
-    HOUSEHOLDS ||--o{ MEMBERSHIPS : has
-    HOUSEHOLDS ||--o{ EXPENSES : records
-    EXPENSES ||--o{ EXPENSE_SHARES : divides
-    MEMBERSHIPS ||--o{ EXPENSE_SHARES : owes
-    HOUSEHOLDS ||--o{ SETTLEMENTS : records
-```
+- **Authentication & Household Isolation:** Scrypt password hashing, signed JWT sessions with revocation (`user_sessions`), email invitations, join-code onboarding, multi-household switching, and admin/member role controls.
+- **Expenses & Minor-Unit Splitting:** Create, edit, and void/delete expenses with equal, custom, and percentage splits calculated in integer paise (`100 paise = ₹1`) with deterministic remainder distribution.
+- **Minimal Settlement Engine:** Server-side net balance calculation ($\text{net} = \text{paid} - \text{shares} + \text{sent} - \text{received}$), greedy debt simplification, household row-locked settlement transactions, and idempotency keys.
+- **Recurring Bills & Payment History:** Weekly, monthly, and custom-day recurring schedules, automatic overdue detection, one-click bill payment creating a linked expense and advancing the next bill occurrence.
+- **Shared Shopping Lists:** Multiple lists, contributor assignment, quantity editing, status toggling, and one-click conversion to a shared expense.
+- **Chore Management & Rotations:** Deadlines, recurring chore rotations (`chore_rotations`), reassignment, and persistent completion history (`chore_assignments`).
+- **Polls & Activity Feed:** Multi-option household polls with expiration enforcement, duplicate vote prevention, and full chronological activity trail.
+- **In-App Notifications & Reminders:** Real-time notifications, unread badge & drawer, and automated bill/chore reminder workers (BullMQ locally, Cron Triggers on Cloudflare).
+- **Analytics:** Recharts visualizations for monthly spending, category distribution, individual paid vs. fair share contributions, 8-week spend trend, settlement summaries, and bill history.
 
 ---
 
-## 🚀 Quick Start
+## Architecture & Technology Stack
 
-### 1. Install Dependencies
-```bash
-npm install
-```
+- **Frontend (`apps/web`):** Next.js 15 (App Router, JS/JSX, static export), Tailwind CSS v4, Framer Motion, Zustand, TanStack Query, React Hook Form + Zod, Recharts, Socket.IO Client / WebSocket Adapter.
+- **Backend (`apps/api`):** Node.js, Fastify 5, Socket.IO, Transactional Outbox Dispatcher, Cloudflare Worker Fetch Router (`worker-router.js`), Cloudflare Durable Objects (`HouseholdRealtimeDO`).
+- **Worker (`apps/worker`):** BullMQ + Redis (`noeviction` queue hygiene) for recurring bills, chore reminders, outbox sweeping, and DB backups.
+- **Shared (`packages/shared`):** Integer paise arithmetic, Zod validation schemas, event constants.
+- **Database (`prisma/`, `supabase/`):** PostgreSQL 16, Prisma ORM (`prisma/schema.prisma`), SQL migrations, and Supabase Row-Level Security (RLS).
 
-### 2. Run Test Suite
-```bash
-npm test
-```
-Runs:
-- `tests/financial/finance.test.js`: Exact conversions, equal/custom/percentage/weighted splits, balance invariants.
-- `tests/integration/api.test.js`: All 13 REST API routes across finances, shopping, chores, bills, polls.
-- `tests/security/security.test.js`: Multi-tenant household isolation, unauthorized access blocks, idempotency keys.
-
-### 3. Run Development Servers
-```bash
-npm run dev
-```
-Starts:
-- **Fastify API & Socket.IO**: http://localhost:4000
-- **Next.js Web App**: http://localhost:3000
+See [ARCHITECTURE.md](ARCHITECTURE.md), [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md), and [API_DOCUMENTATION.md](API_DOCUMENTATION.md) for full technical specifications.
 
 ---
 
-## 📁 Repository Structure
+## Setup & Running Locally
 
-```text
-RoomSync/
-├── apps/
-│   ├── web/                     # Next.js App Router (JS/JSX)
-│   │   ├── app/                 # Layouts, globals.css, pages
-│   │   ├── components/          # Sidebar, PixelIcons, View screens
-│   │   └── lib/                 # TanStack Query & Socket.IO client
-│   ├── api/                     # Fastify REST & Real-Time Backend
-│   │   ├── src/database/        # Repository & db connection pool
-│   │   ├── src/middleware/      # Auth & Household Isolation
-│   │   ├── src/modules/         # Expenses, Shopping, Chores, Bills, Polls
-│   │   ├── src/realtime/        # Socket.IO rooms & authorization
-│   │   └── src/outbox/          # Transactional Outbox Dispatcher
-│   └── worker/                  # BullMQ background task worker
-├── packages/
-│   └── shared/                  # Domain constants, paise math, validators
-├── supabase/
-│   ├── migrations/              # Normalized relational PostgreSQL schema
-│   └── seed.sql                 # 3-roommate demo data (Aman, Riya, You)
-├── tests/
-│   ├── financial/               # Exact paise & split invariant tests
-│   ├── integration/             # Complete API vertical tests
-│   └── security/                # Household multi-tenant isolation tests
-├── docker-compose.yml           # PostgreSQL & Redis container config
-├── package.json
-└── README.md
-```
+1. **Install dependencies:**
+   ```bash
+   npm install
+   ```
+2. **Configure environment:**
+   ```bash
+   cp .env.example .env
+   ```
+   Set `DATABASE_URL`, `REDIS_URL`, and `JWT_SECRET` (minimum 32 characters in production).
+3. **Start local PostgreSQL & Redis (optional if using external Supabase/Redis):**
+   ```bash
+   npm run docker:up
+   npm run db:migrate
+   npm run db:seed
+   ```
+4. **Run development servers:**
+   ```bash
+   npm run dev
+   ```
+   - API + Socket.IO: `http://localhost:4000`
+   - Next.js Web App: `http://localhost:3000`
+   - Background Worker: `npm run dev:worker`
+
+---
+
+## Testing & Deployment
+
+- **Lint & Build:** `npm run lint` and `npm run build`
+- **All Test Suites:** See [TESTING.md](TESTING.md) (`npm run test:vitest`, `npm run test:e2e`, `npm run test:finance`, `npm run test:api`, `npm run test:security`, `npm run test:config`).
+- **Cloudflare Deployment:** See [DEPLOYMENT.md](DEPLOYMENT.md) (`npm run deploy:cf`).
+
+---
+
+## Future Improvements
+
+- Push / email delivery adapters (Resend / Web Push) paired with the existing `notifications` table and BullMQ/Cron pipeline.
+- Receipt photo attachment uploads via Cloudflare R2 presigned URLs.
+- Multi-currency conversion snapshots per household.
