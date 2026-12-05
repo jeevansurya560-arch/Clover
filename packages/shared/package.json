@@ -7,7 +7,14 @@
   "scripts": {
     "test": "node --test"
   },
-  "keywords": ["finance", "shared", "validation"],
+  "keywords": [
+    "finance",
+    "shared",
+    "validation"
+  ],
   "author": "RoomSync",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
 }

@@ -15,6 +15,8 @@
     "dev:worker": "npm run dev --workspace=apps/worker",
     "build": "npm run build --workspaces --if-present",
     "test": "node scripts/run-tests.js",
+    "test:vitest": "vitest run",
+    "test:e2e": "playwright test",
     "test:finance": "node tests/financial/finance.test.js",
     "test:api": "node tests/integration/api.test.js",
     "test:security": "node tests/security/security.test.js",
@@ -45,10 +47,17 @@
   "author": "RoomSync Team",
   "license": "MIT",
   "dependencies": {
+    "@prisma/client": "^6.19.3",
     "@supabase/supabase-js": "^2.119.2"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "jsdom": "^31.0.1",
+    "prisma": "^6.19.3",
     "tweetsodium": "^0.0.4",
+    "vitest": "^5.1.2",
     "wrangler": "^4.166.0"
   }
 }

@@ -4,19 +4,27 @@
   "description": "RoomSync Next.js App Router Frontend with Dreamhouse Arcade Design System",
   "type": "module",
   "scripts": {
-    "dev": "next dev -p 3000",
+    "dev": "next dev -p 3001",
     "build": "next build",
     "start": "next start -p 3000",
     "lint": "next lint"
   },
   "dependencies": {
+    "@hookform/resolvers": "^7.0.12",
     "@roomsync/shared": "*",
+    "@tailwindcss/postcss": "^4.3.5",
     "@tanstack/react-query": "^5.62.8",
     "clsx": "^2.1.1",
+    "framer-motion": "^15.0.1",
     "lucide-react": "^0.469.0",
     "next": "^15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "socket.io-client": "^4.8.1"
+    "react-hook-form": "^7.92.0",
+    "recharts": "^3.11.3",
+    "socket.io-client": "^4.8.1",
+    "tailwindcss": "^4.3.5",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.0"
   }
 }

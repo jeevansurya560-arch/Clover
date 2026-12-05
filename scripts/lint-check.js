@@ -11,7 +11,7 @@ function checkDir(dir) {
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (['node_modules', '.next', '.git', 'coverage'].includes(entry.name)) continue;
+      if (['node_modules', '.next', '.git', 'coverage', 'out', '.open-next', 'backups', 'playwright-report', 'dist'].includes(entry.name)) continue;
       checkDir(fullPath);
     } else if (entry.name.endsWith('.js')) {
       try {
