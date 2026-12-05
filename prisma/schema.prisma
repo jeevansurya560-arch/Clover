@@ -1,0 +1,454 @@
+// RoomSync (Clover) Authoritative Prisma Schema
+// Maps cleanly to normalized PostgreSQL / Supabase tables with household isolation,
+// integer minor currency units (paise), foreign keys, constraints, and indexes.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  fullName     String   @map("full_name")
+  passwordHash String?  @map("password_hash")
+  avatarUrl    String?  @map("avatar_url")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdHouseholds Household[]       @relation("HouseholdCreator")
+  memberships       HouseholdMember[]
+  sentInvitations   Invitation[]      @relation("InvitationSender")
+  paidExpenses      Expense[]         @relation("ExpensePayer")
+  expenseSplits     ExpenseSplit[]
+  sentSettlements   Settlement[]      @relation("SettlementSender")
+  recvSettlements   Settlement[]      @relation("SettlementRecipient")
+  recordedSettle    Settlement[]      @relation("SettlementRecorder")
+  shoppingLists     ShoppingList[]    @relation("ShoppingListCreator")
+  assignedItems     ShoppingItem[]    @relation("ShoppingItemAssignee")
+  addedItems        ShoppingItem[]    @relation("ShoppingItemAdder")
+  purchasedItems    ShoppingItem[]    @relation("ShoppingItemPurchaser")
+  assignedChores    Chore[]           @relation("ChoreAssignee")
+  completedChores   Chore[]           @relation("ChoreCompleter")
+  choreAssignments  ChoreAssignment[] @relation("ChoreAssignmentMember")
+  choreCompletions  ChoreAssignment[] @relation("ChoreAssignmentCompleter")
+  responsibleBills  RecurringBill[]   @relation("BillResponsible")
+  billPayments      BillPayment[]
+  createdPolls      Poll[]
+  pollVotes         PollVote[]
+  activities        Activity[]
+  notifications     Notification[]
+  sessions          UserSession[]
+
+  @@map("profiles")
+}
+
+model UserSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenJti  String    @unique @map("token_jti")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_sessions")
+}
+
+model Household {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  currency  String   @default("INR")
+  joinCode  String   @unique @map("join_code")
+  createdBy String?  @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  creator          User?             @relation("HouseholdCreator", fields: [createdBy], references: [id], onDelete: SetNull)
+  members          HouseholdMember[]
+  invitations      Invitation[]
+  expenses         Expense[]
+  settlements      Settlement[]
+  bills            RecurringBill[]
+  billPayments     BillPayment[]
+  shoppingLists    ShoppingList[]
+  shoppingItems    ShoppingItem[]
+  chores           Chore[]
+  choreAssignments ChoreAssignment[]
+  choreRotations   ChoreRotation[]
+  polls            Poll[]
+  activities       Activity[]
+  notifications    Notification[]
+  outboxEvents     OutboxEvent[]
+  monthlyBudgets   MonthlyBudget[]
+
+  @@map("households")
+}
+
+model HouseholdMember {
+  id          String   @id @default(uuid()) @db.Uuid
+  householdId String   @map("household_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  role        String   @default("member")
+  status      String   @default("active")
+  joinedAt    DateTime @default(now()) @map("joined_at") @db.Timestamptz(6)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([householdId, userId])
+  @@index([householdId])
+  @@index([userId])
+  @@map("memberships")
+}
+
+model Invitation {
+  id          String    @id @default(uuid()) @db.Uuid
+  householdId String    @map("household_id") @db.Uuid
+  inviterId   String    @map("inviter_id") @db.Uuid
+  email       String
+  role        String    @default("member")
+  token       String    @unique
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(6)
+  status      String    @default("pending")
+  acceptedAt  DateTime? @map("accepted_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  inviter   User      @relation("InvitationSender", fields: [inviterId], references: [id], onDelete: Cascade)
+
+  @@index([householdId, status])
+  @@index([email, status])
+  @@map("invitations")
+}
+
+model Expense {
+  id             String    @id @default(uuid()) @db.Uuid
+  householdId    String    @map("household_id") @db.Uuid
+  payerId        String    @map("payer_id") @db.Uuid
+  amountPaise    BigInt    @map("amount_paise")
+  description    String
+  category       String    @default("groceries")
+  splitType      String    @default("equal") @map("split_type")
+  expenseDate    DateTime  @default(now()) @map("expense_date") @db.Timestamptz(6)
+  idempotencyKey String?   @unique @map("idempotency_key")
+  version        Int       @default(1)
+  isVoid         Boolean   @default(false) @map("is_void")
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  household     Household       @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  payer         User            @relation("ExpensePayer", fields: [payerId], references: [id], onDelete: Restrict)
+  splits        ExpenseSplit[]
+  shoppingItems ShoppingItem[]
+  bills         RecurringBill[]
+  billPayments  BillPayment[]
+
+  @@index([householdId, expenseDate(sort: Desc)])
+  @@map("expenses")
+}
+
+model ExpenseSplit {
+  id         String @id @default(uuid()) @db.Uuid
+  expenseId  String @map("expense_id") @db.Uuid
+  userId     String @map("user_id") @db.Uuid
+  sharePaise BigInt @map("share_paise")
+
+  expense Expense @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([expenseId, userId])
+  @@index([userId])
+  @@map("expense_shares")
+}
+
+model Settlement {
+  id             String   @id @default(uuid()) @db.Uuid
+  householdId    String   @map("household_id") @db.Uuid
+  senderId       String   @map("sender_id") @db.Uuid
+  recipientId    String   @map("recipient_id") @db.Uuid
+  amountPaise    BigInt   @map("amount_paise")
+  notes          String?
+  recordedBy     String   @map("recorded_by") @db.Uuid
+  idempotencyKey String?  @unique @map("idempotency_key")
+  settlementDate DateTime @default(now()) @map("settlement_date") @db.Timestamptz(6)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  sender    User      @relation("SettlementSender", fields: [senderId], references: [id], onDelete: Restrict)
+  recipient User      @relation("SettlementRecipient", fields: [recipientId], references: [id], onDelete: Restrict)
+  recorder  User      @relation("SettlementRecorder", fields: [recordedBy], references: [id], onDelete: Restrict)
+
+  @@index([householdId, settlementDate(sort: Desc)])
+  @@map("settlements")
+}
+
+model RecurringBill {
+  id                  String    @id @default(uuid()) @db.Uuid
+  householdId         String    @map("household_id") @db.Uuid
+  title               String
+  amountPaise         BigInt    @map("amount_paise")
+  dueDate             DateTime  @map("due_date") @db.Timestamptz(6)
+  responsibleMemberId String?   @map("responsible_member_id") @db.Uuid
+  status              String    @default("upcoming")
+  isRecurring         Boolean   @default(false) @map("is_recurring")
+  recurrenceInterval  String?   @default("monthly") @map("recurrence_interval")
+  customIntervalDays  Int?      @map("custom_interval_days")
+  lastPaidAt          DateTime? @map("last_paid_at") @db.Timestamptz(6)
+  linkedExpenseId     String?   @map("linked_expense_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  household         Household     @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  responsibleMember User?         @relation("BillResponsible", fields: [responsibleMemberId], references: [id], onDelete: SetNull)
+  linkedExpense     Expense?      @relation(fields: [linkedExpenseId], references: [id], onDelete: SetNull)
+  payments          BillPayment[]
+
+  @@index([householdId, dueDate(sort: Asc)])
+  @@map("bills")
+}
+
+model BillPayment {
+  id              String   @id @default(uuid()) @db.Uuid
+  householdId     String   @map("household_id") @db.Uuid
+  billId          String   @map("bill_id") @db.Uuid
+  paidBy          String   @map("paid_by") @db.Uuid
+  amountPaise     BigInt   @map("amount_paise")
+  linkedExpenseId String?  @map("linked_expense_id") @db.Uuid
+  paidAt          DateTime @default(now()) @map("paid_at") @db.Timestamptz(6)
+
+  household     Household     @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  bill          RecurringBill @relation(fields: [billId], references: [id], onDelete: Cascade)
+  payer         User          @relation(fields: [paidBy], references: [id], onDelete: Restrict)
+  linkedExpense Expense?      @relation(fields: [linkedExpenseId], references: [id], onDelete: SetNull)
+
+  @@index([householdId, paidAt(sort: Desc)])
+  @@index([billId])
+  @@map("bill_payments")
+}
+
+model ShoppingList {
+  id          String   @id @default(uuid()) @db.Uuid
+  householdId String   @map("household_id") @db.Uuid
+  name        String
+  createdBy   String   @map("created_by") @db.Uuid
+  isArchived  Boolean  @default(false) @map("is_archived")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  household Household      @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  creator   User           @relation("ShoppingListCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+  items     ShoppingItem[]
+
+  @@index([householdId])
+  @@map("shopping_lists")
+}
+
+model ShoppingItem {
+  id              String    @id @default(uuid()) @db.Uuid
+  householdId     String    @map("household_id") @db.Uuid
+  listId          String?   @map("list_id") @db.Uuid
+  itemName        String    @map("item_name")
+  quantity        String    @default("1")
+  category        String    @default("groceries")
+  assignedTo      String?   @map("assigned_to") @db.Uuid
+  addedBy         String    @map("added_by") @db.Uuid
+  status          String    @default("pending")
+  purchasedBy     String?   @map("purchased_by") @db.Uuid
+  purchasedAt     DateTime? @map("purchased_at") @db.Timestamptz(6)
+  linkedExpenseId String?   @map("linked_expense_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  household     Household     @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  list          ShoppingList? @relation(fields: [listId], references: [id], onDelete: SetNull)
+  assignee      User?         @relation("ShoppingItemAssignee", fields: [assignedTo], references: [id], onDelete: SetNull)
+  adder         User          @relation("ShoppingItemAdder", fields: [addedBy], references: [id], onDelete: Restrict)
+  purchaser     User?         @relation("ShoppingItemPurchaser", fields: [purchasedBy], references: [id], onDelete: SetNull)
+  linkedExpense Expense?      @relation(fields: [linkedExpenseId], references: [id], onDelete: SetNull)
+
+  @@index([householdId, status])
+  @@index([listId])
+  @@map("shopping_items")
+}
+
+model Chore {
+  id              String    @id @default(uuid()) @db.Uuid
+  householdId     String    @map("household_id") @db.Uuid
+  title           String
+  description     String?
+  assignedTo      String?   @map("assigned_to") @db.Uuid
+  dueDate         DateTime? @map("due_date") @db.Timestamptz(6)
+  recurrence      String    @default("none")
+  status          String    @default("pending")
+  lastCompletedAt DateTime? @map("last_completed_at") @db.Timestamptz(6)
+  lastCompletedBy String?   @map("last_completed_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  household   Household         @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  assignee    User?             @relation("ChoreAssignee", fields: [assignedTo], references: [id], onDelete: SetNull)
+  completer   User?             @relation("ChoreCompleter", fields: [lastCompletedBy], references: [id], onDelete: SetNull)
+  rotation    ChoreRotation?
+  assignments ChoreAssignment[]
+
+  @@index([householdId, dueDate(sort: Asc)])
+  @@map("chores")
+}
+
+model ChoreAssignment {
+  id          String    @id @default(uuid()) @db.Uuid
+  householdId String    @map("household_id") @db.Uuid
+  choreId     String    @map("chore_id") @db.Uuid
+  assignedTo  String?   @map("assigned_to") @db.Uuid
+  completedBy String?   @map("completed_by") @db.Uuid
+  status      String    @default("assigned")
+  dueDate     DateTime? @map("due_date") @db.Timestamptz(6)
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  chore     Chore     @relation(fields: [choreId], references: [id], onDelete: Cascade)
+  member    User?     @relation("ChoreAssignmentMember", fields: [assignedTo], references: [id], onDelete: SetNull)
+  completer User?     @relation("ChoreAssignmentCompleter", fields: [completedBy], references: [id], onDelete: SetNull)
+
+  @@index([householdId, createdAt(sort: Desc)])
+  @@index([choreId])
+  @@map("chore_assignments")
+}
+
+model ChoreRotation {
+  id            String   @id @default(uuid()) @db.Uuid
+  householdId   String   @map("household_id") @db.Uuid
+  choreId       String   @unique @map("chore_id") @db.Uuid
+  rotationOrder Json     @map("rotation_order")
+  currentIndex  Int      @default(0) @map("current_index")
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  chore     Chore     @relation(fields: [choreId], references: [id], onDelete: Cascade)
+
+  @@map("chore_rotations")
+}
+
+model Poll {
+  id          String    @id @default(uuid()) @db.Uuid
+  householdId String    @map("household_id") @db.Uuid
+  question    String
+  createdBy   String    @map("created_by") @db.Uuid
+  expiresAt   DateTime? @map("expires_at") @db.Timestamptz(6)
+  status      String    @default("active")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  household Household    @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  creator   User         @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+  options   PollOption[]
+  votes     PollVote[]
+
+  @@index([householdId, createdAt(sort: Desc)])
+  @@map("polls")
+}
+
+model PollOption {
+  id         String @id @default(uuid()) @db.Uuid
+  pollId     String @map("poll_id") @db.Uuid
+  text       String
+  votesCount Int    @default(0) @map("votes_count")
+
+  poll  Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  votes PollVote[]
+
+  @@index([pollId])
+  @@map("poll_options")
+}
+
+model PollVote {
+  id        String   @id @default(uuid()) @db.Uuid
+  pollId    String   @map("poll_id") @db.Uuid
+  optionId  String   @map("option_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  poll   Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  option PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  user   User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([pollId, userId])
+  @@map("poll_votes")
+}
+
+model Activity {
+  id          String   @id @default(uuid()) @db.Uuid
+  householdId String   @map("household_id") @db.Uuid
+  actorId     String?  @map("actor_id") @db.Uuid
+  eventType   String   @map("event_type")
+  description String
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  metadata    Json?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  actor     User?     @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([householdId, createdAt(sort: Desc)])
+  @@map("household_events")
+}
+
+model Notification {
+  id          String    @id @default(uuid()) @db.Uuid
+  householdId String    @map("household_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  type        String
+  title       String
+  message     String
+  entityType  String?   @map("entity_type")
+  entityId    String?   @map("entity_id")
+  isRead      Boolean   @default(false) @map("is_read")
+  readAt      DateTime? @map("read_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt(sort: Desc)])
+  @@index([householdId, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model OutboxEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  householdId String    @map("household_id") @db.Uuid
+  eventType   String    @map("event_type")
+  payload     Json
+  status      String    @default("pending")
+  retryCount  Int       @default(0) @map("retry_count")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  deliveredAt DateTime? @map("delivered_at") @db.Timestamptz(6)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt(sort: Asc)])
+  @@map("outbox_events")
+}
+
+model MonthlyBudget {
+  id          String   @id @default(uuid()) @db.Uuid
+  householdId String   @map("household_id") @db.Uuid
+  month       String
+  budgetPaise BigInt   @map("budget_paise")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@unique([householdId, month])
+  @@map("monthly_budgets")
+}

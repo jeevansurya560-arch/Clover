@@ -6,6 +6,31 @@ const { Pool, Client } = pg;
 export let realPool = null;
 export let isUsingPostgres = false;
 let currentConnectionString = null;
+let dbReachable = null; // null = untested, true = reachable, false = unreachable in dev/test
+
+const TRANSIENT_OR_OFFLINE_CODES = new Set([
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'ENETUNREACH'
+]);
+
+export function isOfflineDbError(err) {
+  if (!err) return false;
+  if (TRANSIENT_OR_OFFLINE_CODES.has(err.code)) return true;
+  const msg = String(err.message || '');
+  return (
+    msg.includes('ENOTFOUND') ||
+    msg.includes('ECONNREFUSED') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('timeout expired')
+  );
+}
+
+export function canFallbackToMemory() {
+  return process.env.NODE_ENV !== 'production' && process.env.STRICT_ENV !== 'true';
+}
 
 export function getCleanConnectionString(customUrl) {
   const targetUrl = (customUrl || process.env.DATABASE_URL || config.databaseUrl || '').trim();
@@ -32,12 +57,13 @@ export function initPool(customUrl) {
   }
 
   currentConnectionString = cleanConnectionString;
+  dbReachable = null;
 
   try {
     realPool = new Pool({
       connectionString: cleanConnectionString,
       ssl: isSupabaseOrSSL ? { rejectUnauthorized: false } : false,
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: 3000,
       idleTimeoutMillis: 10000,
       max: 10
     });
@@ -52,7 +78,25 @@ export function initPool(customUrl) {
   return realPool;
 }
 
+export function isDbKnownOffline() {
+  if (process.env.FORCE_MEMORY_STORE === 'true' && canFallbackToMemory()) {
+    return true;
+  }
+  return dbReachable === false && canFallbackToMemory();
+}
+
+export function markDbOffline(err) {
+  if (canFallbackToMemory() && isOfflineDbError(err)) {
+    dbReachable = false;
+    isUsingPostgres = false;
+    return true;
+  }
+  return false;
+}
+
 export async function query(sql, params = []) {
+  if (isDbKnownOffline()) return null;
+
   const isWorker = typeof WebSocketPair !== 'undefined' || process.env.CLOUDFLARE_WORKER === 'true';
   const cleanConnectionString = getCleanConnectionString();
   if (!cleanConnectionString) return null;
@@ -67,23 +111,39 @@ export async function query(sql, params = []) {
       connectionTimeoutMillis: 5000
     });
     try {
-      console.log('[db query worker] Connecting client...');
       await client.connect();
-      console.log('[db query worker] Client connected. Querying:', sql.substring(0, 60));
-      return await client.query(sql, params);
+      const res = await client.query(sql, params);
+      dbReachable = true;
+      isUsingPostgres = true;
+      return res;
     } catch (err) {
-      console.error('[db query worker error]', err.message || err);
+      if (markDbOffline(err)) return null;
       throw err;
     } finally {
       try { await client.end(); } catch {}
     }
   } else {
     if (!realPool) initPool();
-    return await realPool.query(sql, params);
+    if (!realPool) return null;
+    try {
+      const res = await realPool.query(sql, params);
+      dbReachable = true;
+      isUsingPostgres = true;
+      return res;
+    } catch (err) {
+      if (markDbOffline(err)) return null;
+      throw err;
+    }
   }
 }
 
 export async function getClient() {
+  if (isDbKnownOffline()) {
+    const offlineErr = new Error('Database offline (using dev/test memory fallback)');
+    offlineErr.code = 'ENOTFOUND';
+    throw offlineErr;
+  }
+
   const isWorker = typeof WebSocketPair !== 'undefined' || process.env.CLOUDFLARE_WORKER === 'true';
   const cleanConnectionString = getCleanConnectionString();
   if (!cleanConnectionString) throw new Error('No database connection string');
@@ -98,11 +158,11 @@ export async function getClient() {
       connectionTimeoutMillis: 5000
     });
     try {
-      console.log('[db getClient worker] Connecting client...');
       await client.connect();
-      console.log('[db getClient worker] Client connected successfully');
+      dbReachable = true;
+      isUsingPostgres = true;
     } catch (err) {
-      console.error('[db getClient worker connect error]', err.message || err);
+      markDbOffline(err);
       throw err;
     }
     client.release = async () => {
@@ -111,7 +171,15 @@ export async function getClient() {
     return client;
   } else {
     if (!realPool) initPool();
-    return await realPool.connect();
+    try {
+      const client = await realPool.connect();
+      dbReachable = true;
+      isUsingPostgres = true;
+      return client;
+    } catch (err) {
+      markDbOffline(err);
+      throw err;
+    }
   }
 }
 

@@ -3,14 +3,14 @@ import { createClient } from '@supabase/supabase-js';
 let supabaseClient = null;
 
 /**
- * Returns an authoritative Supabase HTTPS Client.
- * Uses native Web fetch, immune to raw TCP/SSL socket drops on edge runtimes.
+ * Returns an authoritative Supabase HTTPS Client from environment variables.
+ * Never hardcodes project URLs or exposes service-role keys to frontend bundles.
  */
 export function getSupabaseClient(env = process.env) {
-  const url = env.SUPABASE_URL || 'https://uppnvaogkumnryxinmvh.supabase.co';
-  const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || env.SUPABASE_KEY;
+  const url = env.SUPABASE_URL;
+  const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY;
 
-  if (!key) return null;
+  if (!url || !key) return null;
 
   if (!supabaseClient) {
     supabaseClient = createClient(url, key, {
