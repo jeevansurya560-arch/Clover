@@ -1,123 +1,260 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { getSocket } from './socket.js';
+import { MotionConfig } from 'framer-motion';
+import { EVENT_TYPES } from '@roomsync/shared';
+import { getSocket, disconnectSocket } from './socket.js';
 import { fetchApi } from './api.js';
+import { useAppStore } from './store.js';
 
 const RoomSyncContext = createContext(null);
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 1000 * 5,
+      retry: 1,
       refetchOnWindowFocus: true
     }
   }
 });
 
+const REALTIME_EVENTS = [
+  EVENT_TYPES.EXPENSE_CREATED,
+  EVENT_TYPES.EXPENSE_UPDATED,
+  EVENT_TYPES.EXPENSE_DELETED,
+  EVENT_TYPES.SETTLEMENT_COMPLETED,
+  EVENT_TYPES.BILL_UPDATED,
+  EVENT_TYPES.SHOPPING_ITEM_ADDED,
+  EVENT_TYPES.SHOPPING_ITEM_UPDATED,
+  EVENT_TYPES.CHORE_ASSIGNED,
+  EVENT_TYPES.CHORE_COMPLETED,
+  EVENT_TYPES.POLL_CREATED,
+  EVENT_TYPES.POLL_VOTED,
+  EVENT_TYPES.NOTIFICATION_CREATED,
+  EVENT_TYPES.MEMBER_JOINED,
+  EVENT_TYPES.MEMBER_REMOVED,
+  EVENT_TYPES.HOUSEHOLD_UPDATED
+];
+
 export function RoomSyncProvider({ children }) {
-  // Default to "You (Alex)"
-  const [currentUser, setCurrentUser] = useState({
-    id: '00000000-0000-0000-0000-000000000003',
-    email: 'you@roomsync.app',
-    full_name: 'You (Alex)',
-    avatar_url: 'avatar-you'
-  });
+  const {
+    token,
+    activeHouseholdId,
+    activeTab,
+    mobileMenuOpen,
+    notificationsOpen,
+    setToken,
+    setActiveHouseholdId,
+    setActiveTab,
+    setMobileMenuOpen,
+    setNotificationsOpen,
+    clearSession
+  } = useAppStore();
 
-  const [currentHousehold, setCurrentHousehold] = useState({
-    id: '11111111-1111-1111-1111-111111111111',
-    name: 'DreamHouse',
-    currency: 'INR',
-    join_code: 'DREAM2026'
-  });
-
-  const [activeTab, setActiveTab] = useState('board');
-  const [syncStatus, setSyncStatus] = useState('In Sync');
+  const [currentUser, setCurrentUser] = useState(null);
+  const [memberships, setMemberships] = useState([]);
+  const [pendingInvitations, setPendingInvitations] = useState([]);
+  const [members, setMembers] = useState([]);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [syncStatus, setSyncStatus] = useState('Connecting');
   const [lastSyncTime, setLastSyncTime] = useState('Just now');
-  const [profiles, setProfiles] = useState([]);
+  const [demoProfiles, setDemoProfiles] = useState([]);
+  const seenEventIdsRef = useRef(new Set());
 
-  // Load all profiles for demo switching
+  const applySessionPayload = useCallback((res) => {
+    if (res.token) setToken(res.token);
+    setCurrentUser(res.user || null);
+    const nextMemberships = res.memberships || [];
+    setMemberships(nextMemberships);
+    setPendingInvitations(res.pendingInvitations || []);
+
+    const storedHid = useAppStore.getState().activeHouseholdId;
+    const validHid = nextMemberships.some((m) => m.household_id === storedHid)
+      ? storedHid
+      : nextMemberships[0]?.household_id || null;
+    setActiveHouseholdId(validHid);
+    queryClient.clear();
+  }, [setToken, setActiveHouseholdId]);
+
+  const refreshSession = useCallback(async () => {
+    const activeToken = useAppStore.getState().token;
+    if (!activeToken) {
+      setCurrentUser(null);
+      setMemberships([]);
+      setPendingInvitations([]);
+      setAuthLoading(false);
+      return;
+    }
+    try {
+      const res = await fetchApi('/api/auth/me', { token: activeToken });
+      applySessionPayload(res);
+    } catch {
+      clearSession();
+      setCurrentUser(null);
+      setMemberships([]);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [applySessionPayload, clearSession]);
+
   useEffect(() => {
+    refreshSession();
     fetchApi('/api/auth/profiles')
-      .then(res => {
-        if (res.profiles) setProfiles(res.profiles);
+      .then((res) => {
+        if (res.profiles) setDemoProfiles(res.profiles);
       })
-      .catch(err => console.warn('Failed to load profiles:', err.message));
-  }, []);
+      .catch(() => setDemoProfiles([]));
+  }, [refreshSession]);
 
-  // Connect Socket.IO and listen for realtime household updates
-  useEffect(() => {
-    const socket = getSocket(currentUser.id);
-
-    // Join household room
-    socket.emit('household:join', currentHousehold.id, (ack) => {
-      if (ack?.success) {
-        setSyncStatus('In Sync');
+  const currentHousehold = memberships.find((m) => m.household_id === activeHouseholdId)
+    ? {
+        id: activeHouseholdId,
+        name: memberships.find((m) => m.household_id === activeHouseholdId).household_name,
+        currency: memberships.find((m) => m.household_id === activeHouseholdId).currency,
+        join_code: memberships.find((m) => m.household_id === activeHouseholdId).join_code,
+        role: memberships.find((m) => m.household_id === activeHouseholdId).role
       }
-    });
+    : null;
+
+  // Fetch active household members whenever household changes
+  useEffect(() => {
+    if (!token || !activeHouseholdId) {
+      setMembers([]);
+      return;
+    }
+    fetchApi('/api/households/current', { token, householdId: activeHouseholdId })
+      .then((res) => {
+        if (res.members) setMembers(res.members);
+      })
+      .catch(() => {});
+  }, [token, activeHouseholdId]);
+
+  // Real-time connection & room authorization
+  useEffect(() => {
+    if (!token || !activeHouseholdId || !currentUser) {
+      disconnectSocket();
+      setSyncStatus('Offline');
+      return;
+    }
+
+    const socket = getSocket({ token, householdId: activeHouseholdId });
+    if (!socket) return;
+
+    const joinRoom = () => {
+      socket.emit('household:join', activeHouseholdId, (ack) => {
+        if (ack?.success) {
+          setSyncStatus('In Sync');
+          setLastSyncTime('Just now');
+        }
+      });
+    };
+
+    const onConnect = () => {
+      joinRoom();
+    };
+
+    const onDisconnect = () => {
+      setSyncStatus('Reconnecting...');
+    };
 
     const handleEvent = (data) => {
-      console.log('[Realtime Event Received]', data);
+      if (data?.id) {
+        if (seenEventIdsRef.current.has(data.id)) return;
+        seenEventIdsRef.current.add(data.id);
+      }
       setSyncStatus('In Sync');
       setLastSyncTime('Just now');
-
-      // Invalidate queries so TanStack Query updates live
       queryClient.invalidateQueries();
     };
 
-    socket.on('expense:created', handleEvent);
-    socket.on('expense:voided', handleEvent);
-    socket.on('settlement:recorded', handleEvent);
-    socket.on('shopping:item_added', handleEvent);
-    socket.on('shopping:item_updated', handleEvent);
-    socket.on('chore:created', handleEvent);
-    socket.on('chore:completed', handleEvent);
-    socket.on('bill:created', handleEvent);
-    socket.on('bill:paid', handleEvent);
-    socket.on('poll:voted', handleEvent);
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+    joinRoom();
+
+    for (const evt of REALTIME_EVENTS) {
+      socket.on(evt, handleEvent);
+    }
 
     return () => {
-      socket.off('expense:created', handleEvent);
-      socket.off('settlement:recorded', handleEvent);
-      socket.off('shopping:item_added', handleEvent);
-      socket.off('chore:completed', handleEvent);
-      socket.off('bill:paid', handleEvent);
-      socket.off('poll:voted', handleEvent);
-    };
-  }, [currentUser.id, currentHousehold.id]);
-
-  const switchUser = async (userId) => {
-    try {
-      const res = await fetchApi('/api/auth/demo-switch', {
-        method: 'POST',
-        body: { userId }
-      });
-      if (res.user) {
-        setCurrentUser(res.user);
-        queryClient.invalidateQueries();
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
+      for (const evt of REALTIME_EVENTS) {
+        socket.off(evt, handleEvent);
       }
-    } catch (err) {
-      console.error('Failed to switch demo user:', err.message);
-    }
+    };
+  }, [token, activeHouseholdId, currentUser]);
+
+  const login = async (credentials) => {
+    const res = await fetchApi('/api/auth/login', { method: 'POST', body: credentials });
+    applySessionPayload(res);
+    return res;
+  };
+
+  const register = async (payload) => {
+    const res = await fetchApi('/api/auth/register', { method: 'POST', body: payload });
+    applySessionPayload(res);
+    return res;
+  };
+
+  const demoSwitch = async (userId) => {
+    const res = await fetchApi('/api/auth/demo-switch', { method: 'POST', body: { userId } });
+    applySessionPayload(res);
+    return res;
+  };
+
+  const logout = async () => {
+    try {
+      if (token) await fetchApi('/api/auth/logout', { method: 'POST', token });
+    } catch {}
+    disconnectSocket();
+    clearSession();
+    setCurrentUser(null);
+    setMemberships([]);
+    setMembers([]);
+    queryClient.clear();
+  };
+
+  const switchHousehold = (householdId) => {
+    setActiveHouseholdId(householdId);
+    queryClient.invalidateQueries();
   };
 
   return (
     <RoomSyncContext.Provider
       value={{
+        token,
+        authLoading,
         currentUser,
-        switchUser,
+        memberships,
+        pendingInvitations,
         currentHousehold,
-        setCurrentHousehold,
+        members,
+        profiles: members.length > 0 ? members.map((m) => ({ ...m, id: m.user_id, membership_id: m.id })) : demoProfiles,
+        demoProfiles,
+        login,
+        register,
+        logout,
+        demoSwitch,
+        switchUser: demoSwitch,
+        refreshSession,
+        switchHousehold,
         activeTab,
         setActiveTab,
+        mobileMenuOpen,
+        setMobileMenuOpen,
+        notificationsOpen,
+        setNotificationsOpen,
         syncStatus,
-        lastSyncTime,
-        profiles
+        lastSyncTime
       }}
     >
-      <QueryClientProvider client={queryClient}>
-        {children}
-      </QueryClientProvider>
+      <MotionConfig reducedMotion="user">
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      </MotionConfig>
     </RoomSyncContext.Provider>
   );
 }

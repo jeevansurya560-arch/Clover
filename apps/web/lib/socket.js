@@ -3,54 +3,63 @@ import { io } from 'socket.io-client';
 const RAW_SOCKET_URL = process.env.NEXT_PUBLIC_SOCKET_URL || '';
 
 let socketInstance = null;
+let currentSocketKey = null;
 
 class CloudflareWebSocketAdapter {
-  constructor(url, userId) {
+  constructor(url) {
     this.url = url;
-    this.userId = userId;
     this.listeners = new Map();
     this.ws = null;
     this.connected = false;
     this.reconnectTimer = null;
+    this.closedManually = false;
+    this.seenEventIds = new Set();
     this.connect();
   }
 
   connect() {
+    if (this.closedManually) return;
     try {
       this.ws = new WebSocket(this.url);
 
       this.ws.onopen = () => {
         this.connected = true;
-        console.log('[Realtime] Connected to Cloudflare Durable Objects WebSocket');
         this.emitListeners('connect', { status: 'connected' });
       };
 
       this.ws.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data);
-          const eventType = payload.type || payload.event;
+          if (payload.id) {
+            if (this.seenEventIds.has(payload.id)) return;
+            this.seenEventIds.add(payload.id);
+            if (this.seenEventIds.size > 200) {
+              const first = this.seenEventIds.values().next().value;
+              this.seenEventIds.delete(first);
+            }
+          }
+          const eventType = payload.type || payload.eventType || payload.event;
           const data = payload.data || payload.payload || payload;
           if (eventType) {
             this.emitListeners(eventType, data);
           }
         } catch {
-          // Ignore parse errors
+          // Ignore malformed JSON frames
         }
       };
 
       this.ws.onclose = () => {
         this.connected = false;
-        console.log('[Realtime] Disconnected from Cloudflare WebSocket. Reconnecting in 2s...');
         this.emitListeners('disconnect', {});
-        clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = setTimeout(() => this.connect(), 2000);
+        if (!this.closedManually) {
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = setTimeout(() => this.connect(), 2000);
+        }
       };
 
-      this.ws.onerror = (err) => {
-        console.warn('[Realtime Error]', err);
-      };
-    } catch (err) {
-      console.warn('[Realtime Init Warning]', err.message);
+      this.ws.onerror = () => {};
+    } catch {
+      // Ignore initial connection errors
     }
   }
 
@@ -63,7 +72,7 @@ class CloudflareWebSocketAdapter {
   }
 
   off(event, handler) {
-    if (this.listeners.has(event)) {
+    if (handler && this.listeners.has(event)) {
       this.listeners.get(event).delete(handler);
     }
     return this;
@@ -72,11 +81,17 @@ class CloudflareWebSocketAdapter {
   emit(event, data, ackCallback) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: event, data }));
-      if (typeof ackCallback === 'function') {
-        ackCallback({ success: true });
-      }
+      if (typeof ackCallback === 'function') ackCallback({ success: true });
     }
     return this;
+  }
+
+  disconnect() {
+    this.closedManually = true;
+    clearTimeout(this.reconnectTimer);
+    if (this.ws) {
+      try { this.ws.close(); } catch {}
+    }
   }
 
   emitListeners(event, data) {
@@ -93,36 +108,63 @@ class CloudflareWebSocketAdapter {
   }
 }
 
+export function disconnectSocket() {
+  if (socketInstance) {
+    try {
+      socketInstance.disconnect();
+    } catch {}
+    socketInstance = null;
+    currentSocketKey = null;
+  }
+}
+
 /**
- * Universal Real-Time Client Factory
- * Seamlessly selects Cloudflare Durable Objects WebSockets in production/serverless,
- * or Socket.IO client when running against local Fastify server.
+ * Authenticated Real-Time Client Factory
+ * Recreates the connection whenever token or householdId changes.
  */
-export function getSocket(userId = '00000000-0000-0000-0000-000000000003') {
-  if (socketInstance) return socketInstance;
+export function getSocket({ token, householdId } = {}) {
+  if (!token || !householdId) return null;
+
+  const key = `${token.slice(-12)}:${householdId}`;
+  if (socketInstance && currentSocketKey === key) {
+    return socketInstance;
+  }
+
+  disconnectSocket();
+  currentSocketKey = key;
 
   const isBrowser = typeof window !== 'undefined';
-  const targetUrl = RAW_SOCKET_URL || (isBrowser ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}` : 'http://localhost:4000');
+  const isLocalNextDev =
+    isBrowser &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+    (window.location.port === '3000' || window.location.port === '3001');
+  const isLocalE2E =
+    isBrowser &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+    window.location.port === '4173';
 
-  const isCloudflareWebSocket = targetUrl.startsWith('ws://') || targetUrl.startsWith('wss://') || (!RAW_SOCKET_URL && isBrowser);
+  const targetUrl =
+    RAW_SOCKET_URL ||
+    (isLocalNextDev
+      ? `${window.location.protocol}//${window.location.hostname}:4000`
+      : isLocalE2E
+        ? `${window.location.protocol}//${window.location.host}`
+        : isBrowser
+          ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`
+          : 'http://localhost:4000');
+
+  const isCloudflareWebSocket =
+    targetUrl.startsWith('ws://') ||
+    targetUrl.startsWith('wss://');
 
   if (isCloudflareWebSocket && isBrowser) {
-    const wsUrl = `${targetUrl.replace(/^http/, 'ws')}/realtime?userId=${encodeURIComponent(userId)}`;
-    socketInstance = new CloudflareWebSocketAdapter(wsUrl, userId);
+    const wsUrl = `${targetUrl.replace(/^http/, 'ws')}/realtime?token=${encodeURIComponent(token)}&householdId=${encodeURIComponent(householdId)}`;
+    socketInstance = new CloudflareWebSocketAdapter(wsUrl);
   } else {
-    // Local / Node Socket.IO fallback
     socketInstance = io(targetUrl || 'http://localhost:4000', {
-      auth: { userId },
+      auth: { token },
       reconnectionAttempts: 10,
       reconnectionDelay: 1000
-    });
-
-    socketInstance.on('connect', () => {
-      console.log('[Socket.IO] Connected to Local Realtime Server:', socketInstance.id);
-    });
-
-    socketInstance.on('disconnect', () => {
-      console.log('[Socket.IO] Disconnected from Local Realtime Server');
     });
   }
 
